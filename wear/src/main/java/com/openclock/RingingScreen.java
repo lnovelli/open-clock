@@ -5,6 +5,7 @@ import android.content.res.ColorStateList;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
@@ -66,11 +67,11 @@ final class RingingScreen extends FrameLayout {
         content.addView(status, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(30)));
 
         buttons = new LinearLayout(activity);
-        // Keep outward directions tied to physical screen sides even in RTL locales.
+        // Keep dismiss on the physical left and snooze on the right, including RTL locales.
         buttons.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
         buttons.setGravity(Gravity.CENTER);
-        dismiss = button("← Dismiss", 0xff281640, Color.WHITE, -1);
-        snooze = button("Snooze →", 0xffded0f4, 0xff281640, 1);
+        dismiss = button(0xff281640, Color.WHITE, false);
+        snooze = button(0xffded0f4, 0xff281640, true);
         buttons.addView(dismiss, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1));
         LinearLayout.LayoutParams snoozeParams = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1);
         snoozeParams.leftMargin = dp(4);
@@ -94,19 +95,13 @@ final class RingingScreen extends FrameLayout {
         return view;
     }
 
-    private SwipeButton button(String label, int background, int foreground, int direction) {
-        SwipeButton button = new SwipeButton((Activity) getContext(), direction);
-        button.setText(label);
-        button.setAllCaps(false);
-        button.setTextColor(foreground);
-        button.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+    private SwipeButton button(int background, int foreground, boolean hourglass) {
+        SwipeButton button = new SwipeButton((Activity) getContext(), foreground, hourglass);
         button.setPadding(0, 0, 0, 0);
         button.setMinWidth(0);
         button.setMinimumWidth(0);
         button.setMinHeight(0);
         button.setMinimumHeight(0);
-        button.setSingleLine(true);
-        button.setAutoSizeTextTypeUniformWithConfiguration(9, 13, 1, TypedValue.COMPLEX_UNIT_SP);
         GradientDrawable shape = new GradientDrawable();
         shape.setColor(background);
         shape.setCornerRadius(dp(26));
@@ -114,10 +109,11 @@ final class RingingScreen extends FrameLayout {
         return button;
     }
 
-    /** Touch requires an outward drag; accessibility activation is a separate explicit action. */
+    /** Touch requires a drag; accessibility activation is a separate explicit action. */
     static final class SwipeButton extends Button {
-        private final int direction;
+        private final boolean hourglass;
         private final Paint progressPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint iconPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private Runnable action;
         private boolean tracking, cancelled;
         private int pointerId = -1;
@@ -125,12 +121,17 @@ final class RingingScreen extends FrameLayout {
         private long keyDownTime;
         private float startX, startY, progress;
 
-        SwipeButton(Activity context, int direction) {
+        SwipeButton(Activity context, int foreground, boolean hourglass) {
             super(context);
-            this.direction = direction;
+            this.hourglass = hourglass;
             setClickable(true); // Exposes the standard accessibility activation action.
             setFocusable(true);
-            progressPaint.setColor(direction < 0 ? 0x66ffffff : 0x40281640);
+            progressPaint.setColor(hourglass ? 0x40281640 : 0x66ffffff);
+            iconPaint.setColor(foreground);
+            iconPaint.setStyle(Paint.Style.STROKE);
+            iconPaint.setStrokeWidth(2.5f * getResources().getDisplayMetrics().density);
+            iconPaint.setStrokeCap(Paint.Cap.ROUND);
+            iconPaint.setStrokeJoin(Paint.Join.ROUND);
         }
 
         void setSwipeAction(Runnable action) { this.action = action; }
@@ -154,8 +155,7 @@ final class RingingScreen extends FrameLayout {
                 pointerId = event.getPointerId(0);
                 startX = event.getX();
                 startY = event.getY();
-                // The inner half of each control faces the center of the watch.
-                cancelled = direction < 0 ? startX < getWidth() * .45f : startX > getWidth() * .55f;
+                cancelled = false;
                 progress = 0;
                 ViewParent parent = getParent();
                 if (parent != null) parent.requestDisallowInterceptTouchEvent(true);
@@ -168,28 +168,37 @@ final class RingingScreen extends FrameLayout {
             int index = event.findPointerIndex(pointerId);
             if (index < 0 || !isEnabled()) cancelled = true;
             if (!cancelled && index >= 0) {
-                float dx = direction * (event.getX(index) - startX);
-                float dy = Math.abs(event.getY(index) - startY);
-                if (dy > 32 * getResources().getDisplayMetrics().density) cancelled = true;
-                progress = cancelled ? 0 : Math.max(0, Math.min(1, dx / requiredDistance()));
+                float dx = event.getX(index) - startX;
+                float dy = event.getY(index) - startY;
+                float distance = (float) Math.hypot(dx, dy);
+                progress = distance == 0 ? 0 : Math.min(1, distance / requiredDistance(dx / distance, dy / distance));
                 invalidate();
             } else {
                 progress = 0;
                 invalidate();
             }
-            if (type == MotionEvent.ACTION_UP) {
-                boolean completed = !cancelled && progress >= 1;
+            if ((type == MotionEvent.ACTION_MOVE || type == MotionEvent.ACTION_UP)
+                    && !cancelled && progress >= 1) {
                 resetGesture();
-                if (completed) activate();
-            } else if (type == MotionEvent.ACTION_CANCEL) {
+                activate();
+            } else if (type == MotionEvent.ACTION_UP || type == MotionEvent.ACTION_CANCEL) {
                 resetGesture();
             }
             return true;
         }
 
-        private float requiredDistance() {
-            return Math.max(1, Math.min(getWidth() * .65f,
-                    Math.max(getWidth() * .42f, 18 * getResources().getDisplayMetrics().density)));
+        private float requiredDistance(float vx, float vy) {
+            View root = getRootView();
+            int[] buttonLocation = new int[2];
+            int[] rootLocation = new int[2];
+            getLocationOnScreen(buttonLocation);
+            root.getLocationOnScreen(rootLocation);
+            float x = buttonLocation[0] - rootLocation[0] + startX;
+            float y = buttonLocation[1] - rootLocation[1] + startY;
+            float width = root.getWidth(), height = root.getHeight();
+            return SwipeGeometry.limit(x, y, width, height, vx, vy,
+                    getResources().getConfiguration().isScreenRound(),
+                    2f * Math.min(getWidth(), getHeight()), getResources().getDisplayMetrics().density);
         }
 
         private void resetGesture() {
@@ -253,12 +262,26 @@ final class RingingScreen extends FrameLayout {
 
         @Override protected void onDraw(Canvas canvas) {
             if (progress > 0) {
-                float width = getWidth() * progress;
-                float left = direction < 0 ? getWidth() - width : 0;
                 float radius = getHeight() / 2f;
-                canvas.drawRoundRect(left, 0, left + width, getHeight(), radius, radius, progressPaint);
+                progressPaint.setAlpha((int) (progress * (hourglass ? 45 : 70)));
+                canvas.drawRoundRect(0, 0, getWidth(), getHeight(), radius, radius, progressPaint);
             }
             super.onDraw(canvas);
+            float cx = getWidth() / 2f, cy = getHeight() / 2f;
+            float half = Math.min(12f * getResources().getDisplayMetrics().density,
+                    Math.min(getWidth(), getHeight()) * .25f);
+            if (hourglass) {
+                Path path = new Path();
+                path.moveTo(cx - half, cy - half);
+                path.lineTo(cx + half, cy - half);
+                path.lineTo(cx - half, cy + half);
+                path.lineTo(cx + half, cy + half);
+                path.close();
+                canvas.drawPath(path, iconPaint);
+            } else {
+                canvas.drawLine(cx - half, cy - half, cx + half, cy + half, iconPaint);
+                canvas.drawLine(cx + half, cy - half, cx - half, cy + half, iconPaint);
+            }
         }
 
         @Override protected void onDetachedFromWindow() {

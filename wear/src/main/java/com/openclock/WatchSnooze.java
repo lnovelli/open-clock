@@ -19,11 +19,14 @@ final class WatchSnooze {
         if(cb!=null) new android.os.Handler(android.os.Looper.getMainLooper()).post(()->cb.done(ok,message));
     }
     static boolean local(Context context,long id,String token,Integer minutes,Callback callback) throws Exception {
+        return local(context,id,token,minutes,callback,null);
+    }
+    static boolean local(Context context,long id,String token,Integer minutes,Callback callback,java.util.function.Consumer<JSONObject> admitted) throws Exception {
         Context c=context.getApplicationContext(); JSONObject a=AlarmStore.active(c,id,token);
-        if(a==null) return true;
+        if(a==null) { done(callback,false,"Alarm no longer active"); return true; }
         if(!a.optBoolean("_phoneFallback")) {
             synchronized(AlarmStore.class) {
-                if(AlarmStore.active(c,id,token)==null) return true;
+                if(AlarmStore.active(c,id,token)==null) { done(callback,false,"Alarm no longer active"); return true; }
                 AlarmStore.finish(c,id,token,true,minutes);
                 try { c.getSystemService(android.app.NotificationManager.class).cancel("alarm:"+id,11); }
                 catch(RuntimeException repair) { AlarmNotifications.warning(c,"Snooze committed; notification cleanup pending"); }
@@ -31,9 +34,12 @@ final class WatchSnooze {
             try { AlarmStore.refreshService(c); } catch(RuntimeException repair) { AlarmNotifications.warning(c,"Snooze committed; ringing refresh pending"); }
             done(callback,true,"Snoozed on watch"); return true;
         }
-        start(c,a,id,token,false,minutes,callback); return true;
+        start(c,a,id,token,false,minutes,callback,admitted); return true;
     }
     static void mirror(Context context,long id,String token,Integer minutes,Callback callback) throws Exception {
+        mirror(context,id,token,minutes,callback,null);
+    }
+    static void mirror(Context context,long id,String token,Integer minutes,Callback callback,java.util.function.Consumer<JSONObject> admitted) throws Exception {
         Context c=context.getApplicationContext(); JSONObject a=PhoneMirror.current(c,id,token);
         if(a==null) { done(callback,false,"Phone occurrence no longer active"); return; }
         // An older phone may not publish remaining-count metadata on its mirror.
@@ -45,15 +51,16 @@ final class WatchSnooze {
                 if(local.optBoolean("_phoneFallback")&&identity.optString("node").equals(local.optString("_phoneNode"))
                     &&identity.optString("epoch").equals(local.optString("_phoneEpoch"))&&id==local.optLong("_phoneId")
                     &&SnoozeProtocol.uuid(identity.optString("occurrenceId"))&&identity.getString("occurrenceId").equals(local.getJSONObject("_active").optString("occurrenceId"))) {
-                    start(c,local,local.getLong("id"),local.getJSONObject("_active").getString("token"),false,minutes,callback); return;
+                    start(c,local,local.getLong("id"),local.getJSONObject("_active").getString("token"),false,minutes,callback,admitted); return;
                 }
             }
         }
-        start(c,PhoneSync.snoozeTemplate(c,a),0,token,true,minutes,callback);
+        start(c,PhoneSync.snoozeTemplate(c,a),0,token,true,minutes,callback,admitted);
     }
-    private static void start(Context c,JSONObject a,long localId,String token,boolean mirror,Integer minutes,Callback callback) throws Exception {
+    private static void start(Context c,JSONObject a,long localId,String token,boolean mirror,Integer minutes,Callback callback,java.util.function.Consumer<JSONObject> admitted) throws Exception {
         JSONObject identity=PhoneSync.snoozeIdentity(c,a,mirror);
         JSONObject record=AlarmStore.beginWatchSnooze(c,a,localId,token,identity,minutes==null?a.optInt("snoozeMinutes",5):minutes);
+        if(admitted!=null) admitted.accept(record);
         String id=record.getString("requestId");
         if(!ACTIVE.add(id)) { done(callback,false,"Snooze request already pending"); return; }
         java.util.concurrent.atomic.AtomicBoolean answered=new java.util.concurrent.atomic.AtomicBoolean();

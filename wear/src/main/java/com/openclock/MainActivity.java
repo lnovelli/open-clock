@@ -242,7 +242,7 @@ public class MainActivity extends Activity {
     // Data Layer discovery and identical snapshot publications are advisory;
     // they must not replace the list view, reset focus, or interrupt a gesture.
     private String listStateKey() {
-        return data.key + ":" + phoneNotice;
+        return data.key + ":" + phoneNotice + ":overlay=" + Settings.canDrawOverlays(this);
     }
     private void renderListIfChanged() {
         reloadData();
@@ -739,6 +739,10 @@ public class MainActivity extends Activity {
     }
 
     private void permissions() {
+        if (!Settings.canDrawOverlays(this)) {
+            add(text("Alarm screen may not open automatically without display-over-apps access.", 12, RED, false), 12);
+            add(button("Alarm screen access", CARD, this::overlayAccessInfo), 8);
+        }
         String problem;
         try { problem = data.accessProblem; }
         catch (Exception e) { problem = "Alarm access could not be checked"; }
@@ -756,6 +760,11 @@ public class MainActivity extends Activity {
 
         try {
             NotificationManager nm = getSystemService(NotificationManager.class);
+            android.app.NotificationChannel ring = nm == null ? null : nm.getNotificationChannel(AlarmNotifications.RING_CHANNEL);
+            if (ring != null && ring.getImportance() < NotificationManager.IMPORTANCE_HIGH) {
+                note("Set Ringing alarms notifications to High for prominent alerts.");
+                add(button("Ringing alarm channel", CARD, () -> channelSettings(AlarmNotifications.RING_CHANNEL)), 8);
+            }
             android.app.NotificationChannel mirror = nm == null ? null : nm.getNotificationChannel(PhoneMirror.CHANNEL);
             if (mirror == null || mirror.getImportance() < NotificationManager.IMPORTANCE_HIGH) {
                 note("Set Phone alarms notifications to High for prominent alerts.");
@@ -764,6 +773,18 @@ public class MainActivity extends Activity {
         } catch (RuntimeException unavailable) {
             note("Phone alarm notification settings could not be checked.");
             add(button("Notification settings", CARD, this::notificationSettings), 8);
+        }
+    }
+    private void overlayAccessInfo() {
+        if (Build.VERSION.SDK_INT < 33) {
+            new AlertDialog.Builder(this).setTitle("Alarm screen access")
+                .setMessage("Allow display over other apps to help the alarm screen open automatically. Android can still block it.")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Settings", (dialog, which) -> settings(Settings.ACTION_MANAGE_OVERLAY_PERMISSION)).show();
+        } else {
+            new AlertDialog.Builder(this).setTitle("Alarm screen access")
+                .setMessage("Wear OS may not provide an overlay permission screen. With wireless debugging, a computer can grant access using:\n\nadb shell appops set com.openclock SYSTEM_ALERT_WINDOW allow\n\nThis allows the app to appear over other apps. Android can still block the alarm screen; test it and keep a backup alarm.")
+                .setPositiveButton("OK", null).show();
         }
     }
     private void channelSettings(String channel) {

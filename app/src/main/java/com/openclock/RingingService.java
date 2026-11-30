@@ -58,6 +58,8 @@ public final class RingingService extends Service {
                 if(!session.equals(shown.get(a.getLong("id")))) {
                     nm.notify("alarm:"+a.getLong("id"),11,AlarmNotifications.ringing(this,a)); shown.put(a.getLong("id"),session);
                 }
+                // Keep notifications and state, but temporarily silence an admitted watch action.
+                if(WearSync.suppressWatchOutput(a)) continue;
                 // Deterministic independent owners: lowest ID requesting each output.
                 if(AlarmStore.requestsSound(a)&&(sound==null||a.getLong("id")<sound.getLong("id"))) sound=a;
                 if(a.optBoolean("vibrate")&&(vibration==null||a.getLong("id")<vibration.getLong("id"))) vibration=a;
@@ -105,7 +107,7 @@ public final class RingingService extends Service {
     }
     private boolean currentSoundAllowed() {
         JSONObject a=AlarmStore.active(this,playingId,playing);
-        return a!=null&&AlarmStore.requestsSound(a);
+        return a!=null&&!WearSync.suppressWatchOutput(a)&&AlarmStore.requestsSound(a);
     }
     private void startPreparedAudio() {
         // Re-read durable state at every async start boundary. A queued focus/prepared
@@ -151,6 +153,10 @@ public final class RingingService extends Service {
         ++audioGeneration; prepared=false; hasFocus=false;
         if(player!=null) { player.release(); player=null; }
         if(focus!=null&&audio!=null) { audio.abandonAudioFocusRequest(focus); focus=null; }
+    }
+    static void refreshWatchOutput() {
+        RingingService service=instance;
+        if(service!=null) service.handler.post(service::reconcile);
     }
     // Called on the main looper by the Wear gesture before any dismissal I/O.
     static void silenceForShake() {

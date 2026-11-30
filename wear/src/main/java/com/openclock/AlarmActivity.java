@@ -1,7 +1,6 @@
 package com.openclock;
 
 import android.app.Activity;
-import android.app.NotificationManager;
 import android.content.Intent;
 import android.graphics.Color;
 import android.os.Build;
@@ -104,7 +103,7 @@ public final class AlarmActivity extends Activity {
         status = screen.status;
         dismissButton = screen.dismiss;
         snoozeButton = screen.snooze;
-        dismissButton.setContentDescription("Dismiss alarm. Swipe left from center, or hold Select");
+        dismissButton.setContentDescription("Dismiss alarm. Swipe in any direction, or hold Select");
         screen.dismiss.setSwipeAction(() -> complete(false));
         screen.snooze.setSwipeAction(() -> complete(true));
         updateState(alarm);
@@ -116,51 +115,39 @@ public final class AlarmActivity extends Activity {
     }
 
     private void updateState(JSONObject alarm) {
+        boolean pending = WatchAction.pending(false, id, token);
         boolean available = AlarmStore.canSnooze(alarm);
-        snoozeButton.setEnabled(available);
-        snoozeButton.setAlpha(available ? 1f : 0.45f);
+        dismissButton.setEnabled(!pending);
+        dismissButton.setAlpha(pending ? .45f : 1f);
+        snoozeButton.setEnabled(available && !pending);
+        snoozeButton.setAlpha(available && !pending ? 1f : 0.45f);
         int minutes = alarm.optInt("snoozeMinutes", 5);
         snoozeButton.setContentDescription(available
-                ? "Snooze for " + minutes + (minutes == 1 ? " minute" : " minutes") + ". Swipe right from center, or hold Select"
+                ? "Snooze for " + minutes + (minutes == 1 ? " minute" : " minutes") + ". Swipe in any direction, or hold Select"
                 : "Snooze unavailable");
         boolean muted = alarm.optJSONObject("_active").optBoolean("soundMuted");
         String label = muted ? (available ? "Sound muted" : "Sound muted\nSnooze unavailable")
                 : available ? "" : "Snooze unavailable";
         if (alarm.optBoolean("_phoneFallback")) label = "Phone may still ring" + (label.isEmpty() ? "" : "\n" + label);
+        if (pending) label = "Processing…";
         RingingScreen.setStatus(status, label);
     }
 
     private void complete(boolean snooze) {
-        try {
-            if(snooze) {
-                WatchSnooze.local(this,id,token,null,(ok,message)->{
-                    Toast.makeText(this,message,Toast.LENGTH_LONG).show();
-                    if(ok) finish();
-                });
-                return;
+        final long sentId = id;
+        final String sentToken = token;
+        if (WatchAction.begin(this, false, sentId, sentToken, snooze, (ok, message) -> {
+            Toast.makeText(getApplicationContext(), message, Toast.LENGTH_LONG).show();
+            if (isFinishing() || isDestroyed() || sentId != id || !sentToken.equals(token)) return;
+            if (ok) finish();
+            else {
+                JSONObject current = AlarmStore.active(this, id, token);
+                if (current == null) finish(); else updateState(current);
             }
-            JSONObject dismissed = null;
-            // Store operations are synchronized on this same lock. Keep validation,
-            // mutation and notification cancellation together so a stale screen cannot
-            // cancel a replacement occurrence's notification.
-            synchronized (AlarmStore.class) {
-                JSONObject alarm = token == null ? null : AlarmStore.active(this, id, token);
-                if (alarm == null) { finish(); return; }
-                if (snooze && !AlarmStore.canSnooze(alarm)) { updateState(alarm); return; }
-                AlarmStore.finish(this, id, token, snooze);
-                if (!snooze) dismissed = alarm;
-                try {
-                    getSystemService(NotificationManager.class).cancel("alarm:" + id, 11);
-                } catch (RuntimeException e) {
-                    // The store mutation already committed; reconciliation can retry cleanup.
-                    AlarmNotifications.warning(this, "Could not clear the alarm notification");
-                }
-            }
-            PhoneMirror.localDismissed(this, dismissed);
-            AlarmStore.refreshService(this);
-            finish();
-        } catch (Exception e) {
-            Toast.makeText(this, "Alarm unchanged: " + AlarmStore.message(e), Toast.LENGTH_LONG).show();
+        })) {
+            dismissButton.setEnabled(false);
+            snoozeButton.setEnabled(false);
+            RingingScreen.setStatus(status, "Processing…");
         }
     }
 

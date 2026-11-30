@@ -7,22 +7,17 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
-import android.os.SystemClock;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.TextView;
 import org.json.JSONObject;
-import java.util.HashMap;
-import java.util.Map;
 
 /** Controls one exact phone occurrence; an intent is never authority to operate it. */
 public final class PhoneMirrorActivity extends Activity {
-    private static final Map<String, Attempt> attempts = new HashMap<>(); // main thread only
-    private static final class Attempt { boolean pending = true; long started = SystemClock.elapsedRealtime(); }
     private final Handler handler = new Handler(Looper.getMainLooper());
     private long id = -1;
-    private String token, key;
+    private String token;
     private TextView status;
     private Button dismiss, snooze;
 
@@ -52,7 +47,6 @@ public final class PhoneMirrorActivity extends Activity {
         handler.removeCallbacks(check);
         id = intent == null ? -1 : intent.getLongExtra("id", -1);
         token = intent == null ? null : intent.getStringExtra("token");
-        key = id + ":" + token;
         JSONObject a = PhoneMirror.current(this, id, token);
         if (a == null) { finish(); return; }
         build(a); handler.post(check);
@@ -71,7 +65,7 @@ public final class PhoneMirrorActivity extends Activity {
         status = screen.status;
         dismiss = screen.dismiss;
         snooze = screen.snooze;
-        dismiss.setContentDescription("Dismiss phone alarm. Swipe left from center, or hold Select");
+        dismiss.setContentDescription("Dismiss phone alarm. Swipe in any direction, or hold Select");
         screen.dismiss.setSwipeAction(() -> complete(false));
         screen.snooze.setSwipeAction(() -> complete(true));
         setContentView(RingingNavigation.wrap(this, screen));
@@ -81,50 +75,32 @@ public final class PhoneMirrorActivity extends Activity {
         complete(false);
     }
     private void update(JSONObject a) {
-        Attempt attempt = attempts.get(key);
-        if (attempt != null && attempt.pending && SystemClock.elapsedRealtime() - attempt.started >= 30_000) attempt.pending = false;
-        boolean busy = attempt != null && attempt.pending;
+        boolean busy = WatchAction.pending(true, id, token);
         boolean available = a.optBoolean("canSnooze");
         dismiss.setEnabled(!busy); dismiss.setAlpha(busy ? .45f : 1f);
         snooze.setEnabled(!busy && available); snooze.setAlpha(!busy && available ? 1f : .45f);
-        snooze.setContentDescription(available ? "Snooze phone alarm. Swipe right from center, or hold Select" : "Snooze unavailable");
+        snooze.setContentDescription(available ? "Snooze phone alarm. Swipe in any direction, or hold Select" : "Snooze unavailable");
         JSONObject snapshot = PhoneSync.cached(this);
         boolean connected = snapshot != null && snapshot.optBoolean("connected");
-        String message = busy ? "Waiting for phone…" : attempt != null ? "Not confirmed"
-                : !connected ? "Phone offline" : "";
+        String message = busy ? "Processing…" : !connected ? "Phone offline" : "";
         if (!available) message += (message.isEmpty() ? "" : "\n") + "Snooze unavailable";
         RingingScreen.setStatus(status, message);
     }
     private void complete(boolean wantSnooze) {
-        Attempt existing = attempts.get(key); if (existing != null && existing.pending) return;
-        JSONObject current = PhoneMirror.current(this, id, token);
-        if (current == null) { PhoneSync.requestSnapshot(this); finish(); return; }
-        if (wantSnooze && !current.optBoolean("canSnooze")) { update(current); return; }
-        if (!wantSnooze) {
-            if (PhoneMirror.dismiss(this, id, token)) {
-                android.widget.Toast.makeText(this, "Mirror silenced; phone dismissal not confirmed", android.widget.Toast.LENGTH_LONG).show();
-                finish();
-            } else { PhoneSync.requestSnapshot(this); finish(); }
-            return;
-        }
-        final long sentId = id; final String sentToken = token, sentKey = key;
-        final android.content.Context app = getApplicationContext();
-        Attempt attempt = new Attempt(); attempts.put(sentKey, attempt); update(current);
-        try {
-            WatchSnooze.mirror(app, sentId, sentToken, null, (ok, safeMessage) -> {
-                android.widget.Toast.makeText(app,safeMessage,android.widget.Toast.LENGTH_LONG).show();
-                // A late positive reply is still a real phone acknowledgement for this token.
-                if (ok) { PhoneMirror.acknowledged(app, sentId, sentToken); attempts.remove(sentKey); }
-                else { attempt.pending = false; PhoneSync.requestSnapshot(app); }
-                if (!isFinishing() && sentKey.equals(key)) {
-                    if (ok) finish();
-                    else { JSONObject a = PhoneMirror.current(this, id, token); if (a != null) update(a); }
-                }
-            });
-        } catch (Exception e) {
-            attempt.pending = false;
-            android.widget.Toast.makeText(app,"Snooze unchanged: "+AlarmStore.message(e),android.widget.Toast.LENGTH_LONG).show();
-            PhoneSync.requestSnapshot(app); update(current);
+        final long sentId = id;
+        final String sentToken = token;
+        if (WatchAction.begin(this, true, sentId, sentToken, wantSnooze, (ok, message) -> {
+            android.widget.Toast.makeText(getApplicationContext(), message, android.widget.Toast.LENGTH_LONG).show();
+            if (isFinishing() || isDestroyed() || sentId != id || !sentToken.equals(token)) return;
+            if (ok) finish();
+            else {
+                JSONObject current = PhoneMirror.current(this, id, token);
+                if (current == null) finish(); else update(current);
+            }
+        })) {
+            dismiss.setEnabled(false);
+            snooze.setEnabled(false);
+            RingingScreen.setStatus(status, "Processing…");
         }
     }
     @Override protected void onResume() {

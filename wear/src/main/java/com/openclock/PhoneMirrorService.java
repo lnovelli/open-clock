@@ -67,6 +67,7 @@ public final class PhoneMirrorService extends Service {
             WatchShakeBridge.mirror(this, true);
             JSONObject sound = null; boolean wantVibration = false;
             for (JSONObject a : live) {
+                if (WatchAction.suppressMirror(a)) continue;
                 if (a.optBoolean("sound") && (sound == null || a.optLong("id") < sound.optLong("id"))) sound = a;
                 if (a.optBoolean("vibrate")) wantVibration = true;
             }
@@ -75,6 +76,7 @@ public final class PhoneMirrorService extends Service {
                 org.json.JSONArray local = AlarmStore.active(this);
                 for (int i = 0; i < local.length(); i++) {
                     JSONObject item = local.getJSONObject(i);
+                    if (WatchAction.suppressLocal(item)) continue;
                     localSound |= AlarmStore.requestsSound(item);
                     localVibration |= item.optBoolean("vibrate");
                 }
@@ -115,7 +117,7 @@ public final class PhoneMirrorService extends Service {
     }
     private boolean soundAllowed() {
         JSONObject a = PhoneMirror.current(this, soundId, soundToken);
-        return a != null && a.optBoolean("sound");
+        return a != null && !WatchAction.suppressMirror(a) && a.optBoolean("sound");
     }
     private void play() {
         if (!soundAllowed() || audio == null) return;
@@ -164,10 +166,17 @@ public final class PhoneMirrorService extends Service {
         boolean localVibrating = false;
         try {
             org.json.JSONArray local = AlarmStore.active(this);
-            for (int i = 0; i < local.length(); i++) if (local.optJSONObject(i).optBoolean("vibrate")) localVibrating = true;
+            for (int i = 0; i < local.length(); i++) {
+                JSONObject item = local.optJSONObject(i);
+                if (item != null && !WatchAction.suppressLocal(item) && item.optBoolean("vibrate")) localVibrating = true;
+            }
         } catch (RuntimeException ignored) { localVibrating = true; }
         if (!localVibrating && vibrator != null) vibrator.cancel();
         vibrating = false;
+    }
+    static void refreshWatchOutput() {
+        PhoneMirrorService service = instance;
+        if (service != null) service.handler.post(service::reconcile);
     }
     // The gesture silences both services together, so app-scoped cancellation is safe.
     static void silenceForShake() {
