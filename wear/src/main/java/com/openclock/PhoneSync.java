@@ -461,6 +461,24 @@ public final class PhoneSync {
                 .put("expiresAt", found.getLong("expiresAt")); }
         catch (Exception invalid) { return null; }
     }
+    // Presentation arbitration only: never dismiss either occurrence here.
+    // Keep the established PhoneSync -> AlarmStore lock order.
+    static synchronized boolean hasActiveFallback(Context context, long id, String token) {
+        JSONObject identity = mirrorIdentity(context, id, token);
+        if (identity == null) return false;
+        String occurrence = identity.optString("occurrenceId", "");
+        if (!canonicalUuid(occurrence)) return false;
+        JSONArray local = AlarmStore.active(context);
+        for (int i = 0; i < local.length(); i++) {
+            JSONObject row = local.optJSONObject(i);
+            JSONObject active = row == null ? null : row.optJSONObject("_active");
+            if (active != null && row.optBoolean("_phoneFallback") && !AlarmStore.localPhoneSnooze(row) && PhoneOccurrence.same(
+                    identity.optString("node"), identity.optString("epoch"), id, occurrence,
+                    row.optString("_phoneNode"), row.optString("_phoneEpoch"), row.optLong("_phoneId", -1),
+                    active.optString("occurrenceId"))) return true;
+        }
+        return false;
+    }
     private static boolean sameMirrorIdentity(Context c, JSONObject identity) {
         if (identity == null) return false;
         JSONObject current = mirrorIdentity(c, identity.optLong("id"), identity.optString("token"));

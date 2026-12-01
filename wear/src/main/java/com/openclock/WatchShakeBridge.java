@@ -195,8 +195,6 @@ final class WatchShakeBridge implements SensorEventListener {
             }
         } catch (Exception failure) {
             Log.w(TAG, "Could not dismiss alarms from shake", failure);
-            try { AlarmNotifications.warning(app, "Shake dismissal failed; use alarm controls."); }
-            catch (RuntimeException ignored) { }
         } finally { reconcile(); }
     }
 

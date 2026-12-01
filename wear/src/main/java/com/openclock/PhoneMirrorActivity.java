@@ -20,11 +20,19 @@ public final class PhoneMirrorActivity extends Activity {
     private String token;
     private TextView status;
     private Button dismiss, snooze;
+    private JSONObject phoneIdentity;
+    private boolean dismissalRegistered;
+    private final android.content.BroadcastReceiver dismissal = new android.content.BroadcastReceiver() {
+        @Override public void onReceive(android.content.Context c, Intent i) {
+            if (WatchAction.dismissPending(true, id, token) || WatchAction.dismissedPhoneIdentity(phoneIdentity)) finish();
+        }
+    };
 
     private final Runnable check = new Runnable() {
         @Override public void run() {
+            if (WatchAction.dismissPending(true, id, token) || WatchAction.dismissedPhoneIdentity(phoneIdentity)) { finish(); return; }
             JSONObject a = PhoneMirror.current(PhoneMirrorActivity.this, id, token);
-            if (a == null) { finish(); return; }
+            if (a == null || WatchAction.dismissedMirror(a) || PhoneSync.hasActiveFallback(PhoneMirrorActivity.this, id, token)) { finish(); return; }
             update(a);
             handler.postDelayed(this, 500);
         }
@@ -47,8 +55,11 @@ public final class PhoneMirrorActivity extends Activity {
         handler.removeCallbacks(check);
         id = intent == null ? -1 : intent.getLongExtra("id", -1);
         token = intent == null ? null : intent.getStringExtra("token");
+        if (WatchAction.dismissPending(true, id, token)) { finish(); return; }
         JSONObject a = PhoneMirror.current(this, id, token);
-        if (a == null) { finish(); return; }
+        if (a == null || WatchAction.dismissedMirror(a) || PhoneSync.hasActiveFallback(this, id, token)) { finish(); return; }
+        phoneIdentity = WatchAction.identityHint(this, a, true);
+        if (WatchAction.dismissedPhoneIdentity(phoneIdentity)) { finish(); return; }
         build(a); handler.post(check);
         // If a background foreground-service start was restricted, retry while
         // the alarm Activity is visible rather than leaving only a silent alert.
@@ -92,6 +103,10 @@ public final class PhoneMirrorActivity extends Activity {
     private void complete(boolean wantSnooze) {
         final long sentId = id;
         final String sentToken = token;
+        if (!wantSnooze) {
+            if (WatchAction.begin(this, true, sentId, sentToken, false, phoneIdentity, null)) finish();
+            return;
+        }
         if (WatchAction.begin(this, true, sentId, sentToken, wantSnooze, (ok, message) -> {
             android.widget.Toast.makeText(getApplicationContext(), message, android.widget.Toast.LENGTH_LONG).show();
             if (isFinishing() || isDestroyed() || sentId != id || !sentToken.equals(token)) return;
@@ -108,8 +123,17 @@ public final class PhoneMirrorActivity extends Activity {
     }
     @Override protected void onResume() {
         super.onResume(); handler.removeCallbacks(check);
+        if (WatchAction.dismissPending(true, id, token) || WatchAction.dismissedPhoneIdentity(phoneIdentity)
+                || PhoneSync.hasActiveFallback(this, id, token)) { finish(); return; }
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(dismissal, new android.content.IntentFilter(WatchAction.DISMISS_ADMITTED), android.content.Context.RECEIVER_NOT_EXPORTED);
+        else registerReceiver(dismissal, new android.content.IntentFilter(WatchAction.DISMISS_ADMITTED));
+        dismissalRegistered = true;
         if (token != null) handler.post(check);
     }
-    @Override protected void onPause() { handler.removeCallbacks(check); super.onPause(); }
+    @Override protected void onPause() {
+        handler.removeCallbacks(check);
+        if (dismissalRegistered) { unregisterReceiver(dismissal); dismissalRegistered = false; }
+        super.onPause();
+    }
     @Override protected void onDestroy() { handler.removeCallbacksAndMessages(null); super.onDestroy(); }
 }

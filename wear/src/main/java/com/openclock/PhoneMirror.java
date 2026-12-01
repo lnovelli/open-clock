@@ -134,6 +134,13 @@ public final class PhoneMirror {
                     List<JSONObject> unposted = new ArrayList<>();
                     for (JSONObject a : live) {
                         JSONObject r = record(next, a.getString("token"));
+                        if (WatchAction.dismissedMirror(a)
+                                || WatchAction.dismissedPhoneIdentity(WatchAction.identityHint(c, a, true))
+                                || PhoneSync.hasActiveFallback(c, a.optLong("id"), a.optString("token"))) {
+                            // The independent fallback already provides controls and alerting.
+                            cancel(c, a);
+                            continue;
+                        }
                         if (r != null && !r.optBoolean("posted")) {
                             r.put("posted", true); unposted.add(a);
                         }
@@ -209,9 +216,9 @@ public final class PhoneMirror {
         try { result=AlarmStore.dismissMirror(c, identity); }
         catch (Exception failure) {
             android.util.Log.w("PhoneMirror", "Could not journal mirror dismissal", failure);
-            result=new JSONObject().put("queued",false);
+            result=new JSONObject().put("queued",false).put("journalFailed",true);
         }
-        // Suppress even on storage failure, with an explicit warning. A successful
+        // Suppress even on storage failure. A successful
         // store commit is the authoritative tombstone if this second save fails.
         suppressedInProcess.add(id + ":" + token);
         JSONObject r = record(state, token);
@@ -363,16 +370,13 @@ public final class PhoneMirror {
         if (mirrorChanged) localChanged(c);
         if (commitFailure != null) {
             android.util.Log.w("PhoneMirror", "Shake dismissal could not be committed", commitFailure);
-            AlarmNotifications.warning(c, "Some alarms may still ring; use alarm controls. Phone dismissal not confirmed.");
         } else if (!queued) {
-            AlarmNotifications.warning(c, "Dismissed on watch only; phone dismissal could not be queued.");
-        } else {
-            android.widget.Toast.makeText(c, "Phone dismissal not confirmed", android.widget.Toast.LENGTH_LONG).show();
+            android.util.Log.w("PhoneMirror", "Phone dismissal could not be queued");
         }
         if (mirrorStateUnavailable)
-            AlarmNotifications.warning(c, "Mirror state unavailable; check phone alarms.");
+            android.util.Log.w("PhoneMirror", "Mirror state unavailable during shake dismissal");
         if (mirrorPersistenceFailed && !committed)
-            AlarmNotifications.warning(c, "Mirror silence may not survive restart.");
+            android.util.Log.w("PhoneMirror", "Mirror silence may not survive restart");
     }
 
     /** User dismissal of a live mirror: silence locally, then try the phone separately. */
@@ -401,11 +405,10 @@ public final class PhoneMirror {
         PhoneDismissalJob.schedule(c);
         if (!result.optBoolean("queued") && !result.optBoolean("duplicate")) {
             android.util.Log.w("PhoneMirror", "Could not queue phone dismissal");
-            try { AlarmNotifications.warning(c, "Mirror silenced; phone dismissal could not be queued."); }
-            catch (RuntimeException ignored) { }
         }
         localChanged(c);
-        return true;
+        // Keep the process-local action suppression if the shared journal failed.
+        return !result.optBoolean("journalFailed");
     }
     static void acknowledged(Context c, long id, String token) {
         synchronized (LOCK) {
@@ -436,6 +439,9 @@ public final class PhoneMirror {
                 JSONArray state = records(c);
                 List<JSONObject> alerts = new ArrayList<>();
                 for (JSONObject a : liveLocked(c, PhoneSync.cached(c), state)) {
+                    if (WatchAction.suppressMirror(a)
+                            || WatchAction.dismissedPhoneIdentity(WatchAction.identityHint(c, a, true))
+                            || PhoneSync.hasActiveFallback(c, a.optLong("id"), a.optString("token"))) continue;
                     JSONObject r = record(state, a.getString("token"));
                     if (r != null && !r.optBoolean("fallbackPosted") &&
                             (a.optBoolean("sound") || a.optBoolean("vibrate"))) {

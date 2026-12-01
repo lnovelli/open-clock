@@ -578,7 +578,7 @@ public final class AlarmStore {
         }
         return false;
     }
-    private static boolean localPhoneSnooze(JSONObject old) {
+    static boolean localPhoneSnooze(JSONObject old) {
         JSONObject live=old.optJSONObject("_active");
         return old.optBoolean("_phoneLocalSnooze")||(!old.optBoolean("_phoneImportedSnooze")&&
             (old.has("_snoozeAt")||(live!=null&&live.optInt("snoozeUsed",0)>0)));
@@ -1615,12 +1615,13 @@ public final class AlarmStore {
         } catch(Exception e) { if(snooze) cancel(c,a); throw e; }
         if(outboxFull) {
             android.util.Log.w("OpenClock","Phone dismissal outbox full; dismissed locally only, phone sync failed");
-            try { AlarmNotifications.warning(c,"Dismissed on watch only; phone dismissal could not be queued."); }
-            catch(RuntimeException ignored) { }
         }
         if(snooze||!a.optBoolean("enabled")) cancel(c,old);
         if(a.optBoolean("_phoneFallback")) {
-            try { retryPhoneDesired(c); } catch(Exception e) { AlarmNotifications.warning(c,message(e)); }
+            try { retryPhoneDesired(c); } catch(Exception e) {
+                if(snooze) AlarmNotifications.warning(c,message(e));
+                else android.util.Log.w("OpenClock","Dismissed; fallback reconciliation failed",e);
+            }
             WearSync.afterPhoneFallbackOccurrence(c);
         }
     }

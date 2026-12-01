@@ -3,7 +3,7 @@ package com.openclock;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
-import android.widget.Toast;
+
 
 /** Handles an explicit notification action or clearance for one phone occurrence. */
 public final class MirrorNotificationReceiver extends BroadcastReceiver {
@@ -16,16 +16,12 @@ public final class MirrorNotificationReceiver extends BroadcastReceiver {
         final long id = intent.getLongExtra("id", -1);
         final String token = intent.getStringExtra("token");
         if (id <= 0 || token == null) return;
-        // A notification action is only a request; dismiss() revalidates the live
-        // session and never treats local silence as a phone receipt.
         final PendingResult pending = goAsync();
-        new Thread(() -> {
-            try {
-                if (PhoneMirror.dismiss(app, id, token)) {
-                    new android.os.Handler(android.os.Looper.getMainLooper()).post(() ->
-                            Toast.makeText(app, "Mirror silenced; phone dismissal not confirmed", Toast.LENGTH_LONG).show());
-                }
-            } finally { pending.finish(); }
-        }, "mirror-dismiss").start();
+        // Admission silences immediately; keep the receiver alive for the journal write.
+        try {
+            if (!WatchAction.begin(app, true, id, token, false, (ok, message) -> pending.finish())) pending.finish();
+        } catch (RuntimeException failure) {
+            pending.finish(); android.util.Log.w("PhoneMirror", "Dismissal admission failed", failure);
+        }
     }
 }

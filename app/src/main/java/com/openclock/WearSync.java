@@ -42,6 +42,9 @@ final class WearSync {
     // Consequently a process death between commit and asynchronous scheduling can
     // lose this advisory wakeup; a later commit or watch refresh repairs it.
     static boolean suppressWatchOutput(JSONObject alarm) { return false; }
+    static boolean hideWatchDismissal(JSONObject alarm) { return false; }
+    static boolean asyncWatchDismissal() { return false; }
+    static boolean routeWatchDismissal(Context c,long id,String token,Runnable done) { return false; }
     static void recoverSnoozes(Context c) { }
     static boolean routeSnooze(Context c,long id,String token,Integer minutes) { return false; }
     static void beforeCommit(Context c) { }

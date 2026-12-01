@@ -53,7 +53,11 @@ public final class RingingService extends Service {
             JSONObject sound=null, vibration=null;
             NotificationManager nm=getSystemService(NotificationManager.class);
             for(int i=0;i<active.length();i++) {
-                JSONObject a=active.getJSONObject(i); current.add(a.getLong("id"));
+                JSONObject a=active.getJSONObject(i);
+                if(WearSync.hideWatchDismissal(a)) {
+                    nm.cancel("alarm:"+a.getLong("id"),11); shown.remove(a.getLong("id")); continue;
+                }
+                current.add(a.getLong("id"));
                 String session=a.toString();
                 if(!session.equals(shown.get(a.getLong("id")))) {
                     nm.notify("alarm:"+a.getLong("id"),11,AlarmNotifications.ringing(this,a)); shown.put(a.getLong("id"),session);

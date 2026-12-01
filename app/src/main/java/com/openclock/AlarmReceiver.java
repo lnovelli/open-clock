@@ -14,6 +14,15 @@ public final class AlarmReceiver extends BroadcastReceiver {
                 AlarmPresentation.local(c,id);
                 AlarmStore.recoverRinging(c);
             } else if("com.openclock.DISMISS".equals(action)||"com.openclock.SNOOZE".equals(action)) {
+                if("com.openclock.DISMISS".equals(action) && WearSync.asyncWatchDismissal()) {
+                    PendingResult pending=goAsync();
+                    try {
+                        if(!WearSync.routeWatchDismissal(c,id,token,pending::finish)) pending.finish();
+                    } catch(RuntimeException failure) {
+                        pending.finish(); android.util.Log.w("OpenClock","Dismissal admission failed",failure);
+                    }
+                    return;
+                }
                 // Reject stale notification actions before either mutating the store or
                 // cancelling the per-alarm notification for a newer occurrence.
                 if("com.openclock.SNOOZE".equals(action)&&WearSync.routeSnooze(c,id,token,null)) return;
