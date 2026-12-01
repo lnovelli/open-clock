@@ -452,7 +452,9 @@ public class MainActivity extends Activity {
         card.setPadding(dp(16), dp(10), dp(16), dp(10));
         LinearLayout top = row();
         LinearLayout info = column();
-        TextView time = text(String.format(Locale.getDefault(), "%02d:%02d", alarm.optInt("hour"), alarm.optInt("minute")), 34, enabled ? INK : OFF);
+        boolean fixed = alarm.has("targetAt");
+        String displayTime = fixed ? AlarmTimes.fixedTime(alarm.optLong("targetAt")) : timeString(alarm);
+        TextView time = text(displayTime, 34, enabled ? INK : OFF);
         time.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
         time.setFontFeatureSettings("tnum");
         time.setMaxLines(1);
@@ -464,7 +466,7 @@ public class MainActivity extends Activity {
         info.addView(timeLine, new LinearLayout.LayoutParams(-2, -2));
         String label = alarm.optString("label", "").trim();
         String description = scheduleText(alarm);
-        TextView schedule = text(label.isEmpty() ? description : label + " · " + description, 13, enabled ? MUTED : OFF);
+        TextView schedule = text(label.isEmpty() ? description : fixed ? description + "\n" + label : label + " · " + description, 13, enabled ? MUTED : OFF);
         schedule.setPadding(dp(2), dp(3), dp(8), 0);
         schedule.setMaxLines(2);
         schedule.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -474,8 +476,8 @@ public class MainActivity extends Activity {
         long snoozedUntil = alarm.optLong("snoozedUntil", 0);
         String snoozeDescription = "";
         if (snoozedUntil > 0) {
-            snoozeDescription = "Snoozed until " + new SimpleDateFormat("HH:mm · EEE, d MMM yyyy", Locale.getDefault())
-                    .format(new java.util.Date(snoozedUntil));
+            snoozeDescription = "Snoozed until " + (fixed ? AlarmTimes.fixedDisplay(snoozedUntil)
+                    : new SimpleDateFormat("HH:mm · EEE, d MMM yyyy", Locale.getDefault()).format(new java.util.Date(snoozedUntil)));
             TextView snooze = text(snoozeDescription, 14, BLUE);
             snooze.setTypeface(null, Typeface.BOLD);
             snooze.setPadding(dp(9), dp(5), dp(9), dp(5));
@@ -496,7 +498,7 @@ public class MainActivity extends Activity {
         addAlarmDeleteAccessibilityAction(info, alarm);
         top.addView(info, new LinearLayout.LayoutParams(0, -2, 1));
         Switch toggle = makeSwitch(enabled);
-        toggle.setContentDescription("Enable alarm " + time.getText());
+        toggle.setContentDescription("Enable alarm " + (fixed ? timeString(alarm) : time.getText()));
         final boolean[] resetting = {false};
         toggle.setOnCheckedChangeListener((view, checked) -> {
             if (resetting[0]) return;
@@ -689,51 +691,61 @@ public class MainActivity extends Activity {
         base("alarm");
         header(draft.has("id") ? "Edit alarm" : "New alarm", true, null);
         scrollBody();
-        TextView timeHint = text("24-HOUR TIME", 12, MUTED);
+        boolean fixed = draft.has("targetAt");
+        TextView timeHint = text(fixed ? "FIXED INSTANT · UTC" : "24-HOUR TIME", 12, MUTED);
         timeHint.setGravity(Gravity.CENTER);
         timeHint.setLetterSpacing(0.13f);
         timeHint.setPadding(0, dp(8), 0, dp(4));
         body.addView(timeHint);
-        LinearLayout clock = row();
-        clock.setGravity(Gravity.CENTER);
-        clock.setPadding(dp(14), 0, dp(14), dp(20));
-        hourPicker = numberPicker(0, 23, draft.optInt("hour", 7), true);
-        minutePicker = numberPicker(0, 59, draft.optInt("minute"), true);
-        hourPicker.setOnValueChangedListener((picker, oldValue, newValue) -> picker.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS));
-        minutePicker.setOnValueChangedListener((picker, oldValue, newValue) -> picker.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS));
-        hourPicker.setContentDescription("Hour, 24-hour time");
-        minutePicker.setContentDescription("Minute");
-        clock.addView(hourPicker, new LinearLayout.LayoutParams(0, dp(164), 1));
-        TextView colon = text(":", 34, INK);
-        clock.addView(colon, new LinearLayout.LayoutParams(dp(24), -2));
-        clock.addView(minutePicker, new LinearLayout.LayoutParams(0, dp(164), 1));
-        body.addView(clock);
+        if (fixed) {
+            hourPicker = null; minutePicker = null;
+            TextView fixedTime = text(timeString(draft), 20, INK);
+            fixedTime.setGravity(Gravity.CENTER);
+            fixedTime.setPadding(dp(8), dp(12), dp(8), dp(12));
+            body.addView(fixedTime);
+        } else {
+            LinearLayout clock = row();
+            clock.setGravity(Gravity.CENTER);
+            clock.setPadding(dp(14), 0, dp(14), dp(20));
+            hourPicker = numberPicker(0, 23, draft.optInt("hour", 7), true);
+            minutePicker = numberPicker(0, 59, draft.optInt("minute"), true);
+            hourPicker.setOnValueChangedListener((picker, oldValue, newValue) -> picker.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS));
+            minutePicker.setOnValueChangedListener((picker, oldValue, newValue) -> picker.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS));
+            hourPicker.setContentDescription("Hour, 24-hour time");
+            minutePicker.setContentDescription("Minute");
+            clock.addView(hourPicker, new LinearLayout.LayoutParams(0, dp(164), 1));
+            TextView colon = text(":", 34, INK);
+            clock.addView(colon, new LinearLayout.LayoutParams(dp(24), -2));
+            clock.addView(minutePicker, new LinearLayout.LayoutParams(0, dp(164), 1));
+            body.addView(clock);
+        }
 
         LinearLayout options = card(WHITE, 20);
-        LinearLayout dateRow = optionRow("Date", "");
-        dateValue = (TextView) ((LinearLayout) dateRow.getChildAt(0)).getChildAt(1);
-        dateRow.setOnClickListener(v -> chooseDate());
-        options.addView(dateRow);
-        LinearLayout days = row();
-        days.setPadding(0, dp(8), 0, dp(4));
-        String[] dayNames = new DateFormatSymbols().getShortWeekdays();
-        for (int i = 0; i < 7; i++) {
-            final int day = i + 1;
-            TextView chip = text(dayNames[day].substring(0, 1), 14, MUTED);
-            chip.setGravity(Gravity.CENTER);
-            chip.setMinHeight(dp(48));
-            chip.setContentDescription(new DateFormatSymbols().getWeekdays()[day]);
-            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, dp(48), 1);
-            params.setMargins(dp(2), 0, dp(2), 0);
-            days.addView(chip, params);
-            dayChips[i] = chip;
-            chip.setOnClickListener(v -> toggleDay(day));
+        if (!fixed) {
+            LinearLayout dateRow = optionRow("Date", "");
+            dateValue = (TextView) ((LinearLayout) dateRow.getChildAt(0)).getChildAt(1);
+            dateRow.setOnClickListener(v -> chooseDate());
+            options.addView(dateRow);
+            LinearLayout days = row();
+            days.setPadding(0, dp(8), 0, dp(4));
+            String[] dayNames = new DateFormatSymbols().getShortWeekdays();
+            for (int i = 0; i < 7; i++) {
+                final int day = i + 1;
+                TextView chip = text(dayNames[day].substring(0, 1), 14, MUTED);
+                chip.setGravity(Gravity.CENTER);
+                chip.setMinHeight(dp(48));
+                chip.setContentDescription(new DateFormatSymbols().getWeekdays()[day]);
+                LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, dp(48), 1);
+                params.setMargins(dp(2), 0, dp(2), 0);
+                days.addView(chip, params);
+                dayChips[i] = chip;
+                chip.setOnClickListener(v -> toggleDay(day));
+            }
+            options.addView(days);
+            repeatNote = text("", 12, MUTED);
+            repeatNote.setPadding(0, dp(5), 0, dp(14));
+            options.addView(repeatNote); divider(options);
         }
-        options.addView(days);
-        repeatNote = text("", 12, MUTED);
-        repeatNote.setPadding(0, dp(5), 0, dp(14));
-        options.addView(repeatNote);
-        divider(options);
         TextView labelTitle = text("Label", 14, MUTED);
         labelTitle.setPadding(0, dp(16), 0, 0);
         options.addView(labelTitle);
@@ -780,7 +792,8 @@ public class MainActivity extends Activity {
         groupRow.setOnClickListener(v -> chooseGroup());
         options.addView(groupRow);
         addBlock(body, options, 12);
-        TextView policy = text("Choose a date for a one-time alarm, or weekdays for a weekly alarm. With neither selected, it rings once at the next occurrence.", 12, MUTED);
+        TextView policy = text(fixed ? "This alarm is tied to one instant, shown in UTC. Changing time zones does not move it. You can edit its settings, but not its date or time. Older watch apps cannot show or ring this alarm."
+                : "Choose a date for a one-time alarm, or weekdays for a weekly alarm. With neither selected, it rings once at the next occurrence.", 12, MUTED);
         policy.setPadding(dp(8), dp(8), dp(8), dp(8));
         body.addView(policy);
         if (draft.has("id")) {
@@ -795,11 +808,13 @@ public class MainActivity extends Activity {
     }
 
     private void captureAlarm() {
-        if (draft == null || hourPicker == null) return;
-        // Clearing focus commits typed NumberPicker input before reading its value.
-        hourPicker.clearFocus(); minutePicker.clearFocus();
+        if (draft == null || labelInput == null) return;
         try {
-            draft.put("hour", hourPicker.getValue()); draft.put("minute", minutePicker.getValue());
+            if (hourPicker != null) {
+                // Clearing focus commits typed NumberPicker input before reading its value.
+                hourPicker.clearFocus(); minutePicker.clearFocus();
+                draft.put("hour", hourPicker.getValue()); draft.put("minute", minutePicker.getValue());
+            }
             draft.put("label", labelInput.getText().toString().trim());
             draft.put("sound", soundSwitch.isChecked());
             draft.put("vibrate", vibrationSwitch.isChecked()); draft.put("snoozeEnabled", snoozeSwitch.isChecked());
@@ -807,21 +822,23 @@ public class MainActivity extends Activity {
     }
 
     private void refreshEditorValues() {
-        String date = draft.optString("date", "");
-        if (draft.isNull("date") || date.isEmpty()) dateValue.setText("Next occurrence");
-        else {
-            try { dateValue.setText(new SimpleDateFormat("EEE, d MMM yyyy", Locale.getDefault()).format(isoFormat().parse(date))); }
-            catch (Exception e) { dateValue.setText(date); }
+        if (!draft.has("targetAt")) {
+            String date = draft.optString("date", "");
+            if (draft.isNull("date") || date.isEmpty()) dateValue.setText("Next occurrence");
+            else {
+                try { dateValue.setText(new SimpleDateFormat("EEE, d MMM yyyy", Locale.getDefault()).format(isoFormat().parse(date))); }
+                catch (Exception e) { dateValue.setText(date); }
+            }
+            JSONArray selected = draft.optJSONArray("days");
+            for (int i = 0; i < 7; i++) {
+                boolean active = containsDay(selected, i + 1);
+                dayChips[i].setTextColor(active ? ON_BLUE : MUTED);
+                dayChips[i].setBackground(round(active ? BLUE : BG, 24));
+                dayChips[i].setSelected(active);
+                dayChips[i].setContentDescription(new DateFormatSymbols().getWeekdays()[i + 1] + (active ? ", selected" : ", not selected"));
+            }
+            repeatNote.setText(selected != null && selected.length() > 0 ? "Repeats every week · Date cleared" : "One-time alarm · Select days to repeat");
         }
-        JSONArray selected = draft.optJSONArray("days");
-        for (int i = 0; i < 7; i++) {
-            boolean active = containsDay(selected, i + 1);
-            dayChips[i].setTextColor(active ? ON_BLUE : MUTED);
-            dayChips[i].setBackground(round(active ? BLUE : BG, 24));
-            dayChips[i].setSelected(active);
-            dayChips[i].setContentDescription(new DateFormatSymbols().getWeekdays()[i + 1] + (active ? ", selected" : ", not selected"));
-        }
-        repeatNote.setText(selected != null && selected.length() > 0 ? "Repeats every week · Date cleared" : "One-time alarm · Select days to repeat");
         snoozeValue.setText(draft.optInt("snoozeMinutes", 5) + " minutes");
         int count = draft.optInt("snoozeCount", 3);
         countValue.setText(count == 0 ? "Unlimited" : count + (count == 1 ? " time" : " times"));
@@ -916,10 +933,14 @@ public class MainActivity extends Activity {
         final JSONObject toSave;
         try {
             toSave = cloneObject(draft);
-            if (toSave.has("id")) toSave.put("enabled", true);
+            if (draft.has("targetAt")) {
+                // A fixed alarm's metadata save must not rearm it, reset its snooze or
+                // overwrite the enabled state from a stale editor draft.
+                for (String key : new String[]{"targetAt", "hour", "minute", "date", "days", "enabled"}) toSave.remove(key);
+            } else if (toSave.has("id")) toSave.put("enabled", true);
         } catch (Exception e) { failure("Could not save alarm", e); return; }
         if (toSave.optBoolean("enabled") && !canEnable(toSave)) return;
-        if (toSave.optBoolean("enabled") && !toSave.optBoolean("sound") && !toSave.optBoolean("vibrate")) {
+        if (toSave.optBoolean("enabled", draft.optBoolean("enabled")) && !toSave.optBoolean("sound") && !toSave.optBoolean("vibrate")) {
             new AlertDialog.Builder(this).setTitle("Silent alarm?").setMessage("Sound and vibration are both off. This alarm will only show on screen.")
                     .setNegativeButton("Review", null).setPositiveButton("Save silent alarm", (d, w) -> persistAlarm(toSave)).show();
             return;
@@ -932,7 +953,8 @@ public class MainActivity extends Activity {
             JSONObject saved = AlarmStore.saveAlarm(this, toSave);
             hideKeyboard();
             showHome();
-            if (saved.optBoolean("enabled")) showAlarmConfirmation(saved);
+            if (saved.has("targetAt")) toast("Alarm settings saved");
+            else if (saved.optBoolean("enabled")) showAlarmConfirmation(saved);
             else toast("Alarm saved");
         } catch (Exception e) { failure("Could not save alarm", e); }
     }
@@ -947,7 +969,7 @@ public class MainActivity extends Activity {
         try {
             long now = System.currentTimeMillis();
             if (AlarmStore.accessProblem(this) == null && hasUpcomingTrigger(alarm, now))
-                message = AlarmConfirmation.message(alarm.optLong("nextTriggerAt"), now,
+                message = AlarmConfirmation.message(alarm, now,
                         java.time.ZoneId.systemDefault(), Locale.getDefault());
         } catch (RuntimeException ignored) { /* Saving already succeeded; don't report it as failed. */ }
         if (message == null) message = "Alarm saved; next trigger unavailable. Check the alarm list.";
@@ -955,7 +977,12 @@ public class MainActivity extends Activity {
     }
 
     private boolean canEnable(JSONObject alarm) {
-        if (!alarm.isNull("date") && !alarm.optString("date", "").isEmpty()) {
+        if (alarm.has("targetAt")) {
+            if (alarm.optLong("targetAt") <= System.currentTimeMillis()) {
+                notice("This instant has passed", "This one-time alarm cannot move to another time. Create a new alarm if needed.");
+                return false;
+            }
+        } else if (!alarm.isNull("date") && !alarm.optString("date", "").isEmpty()) {
             try {
                 Calendar when = Calendar.getInstance();
                 when.setTime(isoFormat().parse(alarm.getString("date")));
@@ -1025,7 +1052,7 @@ public class MainActivity extends Activity {
                 if (earliest == null || AlarmStore.accessProblem(this) != null)
                     toast("Alarms enabled; check the list for scheduling problems");
                 else {
-                    String message = AlarmConfirmation.message(earliest.optLong("nextTriggerAt"), now,
+                    String message = AlarmConfirmation.message(earliest, now,
                             java.time.ZoneId.systemDefault(), Locale.getDefault());
                     Toast.makeText(this, "Group enabled. Next: " + message, Toast.LENGTH_LONG).show();
                 }
@@ -1340,7 +1367,8 @@ public class MainActivity extends Activity {
     }
     private boolean containsDay(JSONArray days, int day) { if (days != null) for (int i = 0; i < days.length(); i++) if (days.optInt(i) == day) return true; return false; }
     private SimpleDateFormat isoFormat() { SimpleDateFormat f = new SimpleDateFormat("yyyy-MM-dd", Locale.US); f.setLenient(false); return f; }
-    private String timeString(JSONObject a) { return String.format(Locale.getDefault(), "%02d:%02d", a.optInt("hour"), a.optInt("minute")); }
+    private String timeString(JSONObject a) { return a.has("targetAt") ? AlarmTimes.fixedDisplay(a.optLong("targetAt"))
+            : String.format(Locale.getDefault(), "%02d:%02d", a.optInt("hour"), a.optInt("minute")); }
     private int enabledCount(JSONArray alarms) { int count = 0; for (int i = 0; i < alarms.length(); i++) if (alarms.optJSONObject(i) != null && alarms.optJSONObject(i).optBoolean("enabled")) count++; return count; }
     private String groupLabel(JSONObject alarm) {
         if (!alarm.isNull("groupId")) {
@@ -1350,6 +1378,7 @@ public class MainActivity extends Activity {
         return "No group";
     }
     private String scheduleText(JSONObject alarm) {
+        if (alarm.has("targetAt")) return "Fixed instant · " + AlarmTimes.utc(alarm.optLong("targetAt")).toLocalDate() + " UTC";
         JSONArray days = alarm.optJSONArray("days");
         if (days != null && days.length() > 0) {
             if (days.length() == 7) return "Every day";

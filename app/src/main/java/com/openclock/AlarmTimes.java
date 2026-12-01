@@ -10,6 +10,22 @@ import java.util.*;
  * DST overlap: first occurrence still in the future (either offset).
  */
 final class AlarmTimes {
+    static final long MAX_TARGET_AT = Instant.parse("9999-12-31T23:59:59.999Z").toEpochMilli();
+    private static final DateTimeFormatter UTC_TIME = DateTimeFormatter.ofPattern("HH:mm:ss", Locale.ROOT);
+    private static final DateTimeFormatter UTC_PRECISE_TIME = DateTimeFormatter.ofPattern("HH:mm:ss.SSS", Locale.ROOT);
+
+    static ZonedDateTime utc(long at) {
+        return Instant.ofEpochMilli(at).atZone(ZoneOffset.UTC);
+    }
+
+    static String fixedTime(long at) {
+        return (at % 1000 == 0 ? UTC_TIME : UTC_PRECISE_TIME).format(utc(at));
+    }
+
+    static String fixedDisplay(long at) {
+        return utc(at).toLocalDate() + " " + fixedTime(at) + " UTC";
+    }
+
     static LocalDate parseDate(String value) {
         if (!value.matches("\\d{4}-\\d{2}-\\d{2}")) throw new IllegalArgumentException("Date must be yyyy-MM-dd");
         LocalDate date=LocalDate.parse(value, DateTimeFormatter.ofPattern("uuuu-MM-dd").withResolverStyle(ResolverStyle.STRICT));

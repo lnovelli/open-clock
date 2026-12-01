@@ -110,6 +110,7 @@ final class AlarmIdentity {
         Set<Long> ids=new HashSet<>(); Map<String,Boolean> uuids=new HashMap<>(); Set<String> origins=new HashSet<>();
         for(int i=0;i<rows.length();i++) {
             JSONObject row=rows.getJSONObject(i); Object id=row.opt("id"), rev=row.opt("_revision");
+            AlarmStore.validateFixedSchedule(row);
             if(!(id instanceof Integer||id instanceof Long)||row.getLong("id")<1||!ids.add(row.getLong("id"))
                     || !(rev instanceof Integer||rev instanceof Long)||row.getLong("_revision")<1)
                 throw new IllegalStateException("Invalid stored identity");

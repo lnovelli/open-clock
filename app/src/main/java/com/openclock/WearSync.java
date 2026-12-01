@@ -132,6 +132,7 @@ final class WearSync {
     private static void publishLocked(Context c) throws Exception {
         JSONObject snapshot=AlarmStore.wearSnapshot(c);
         snapshot.put("epoch",epoch(c));
+        FixedInstantSnapshot.encode(snapshot);
         byte[] raw=snapshot.toString().getBytes(StandardCharsets.UTF_8);
         if(raw.length>MAX_RAW) throw new IllegalStateException("Snapshot too large");
         ByteArrayOutputStream bytes=new ByteArrayOutputStream();

@@ -67,7 +67,7 @@ public final class PhoneSync {
         try {
             SharedPreferences p=prefs(c); owner=p.getString("owner","");
             String raw=p.getString("snapshot","");
-            snapshot=raw.length()<=MAX_RAW&&!raw.isEmpty()?new JSONObject(raw):empty();
+            snapshot=raw.length()<=MAX_RAW&&!raw.isEmpty()?FixedInstantSnapshot.decode(new JSONObject(raw)):empty();
             if(!owner.isEmpty()&&!raw.isEmpty()) {
                 if(!AlarmStore.phoneSnapshotAllowed(c,owner,snapshot)) { owner=""; snapshot=empty(); }
                 else PhoneFallback.reconcile(c,owner,snapshot);
@@ -279,7 +279,8 @@ public final class PhoneSync {
                 byte[] buf=new byte[8192]; int n;
                 while((n=in.read(buf))!=-1) { if(raw.size()+n>MAX_RAW) return; raw.write(buf,0,n); }
             }
-            String json=new String(raw.toByteArray(),StandardCharsets.UTF_8); JSONObject next=new JSONObject(json);
+            String json=new String(raw.toByteArray(),StandardCharsets.UTF_8);
+            JSONObject next=FixedInstantSnapshot.decode(new JSONObject(json));
             JSONArray alarms=next.getJSONArray("alarms"), groups=next.getJSONArray("groups"), active=next.getJSONArray("active");
             String epoch=next.getString("epoch");
             if(next.getLong("revision")!=rev||next.getLong("updatedAt")!=meta.getLong("updatedAt")||

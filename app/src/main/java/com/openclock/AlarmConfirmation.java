@@ -9,6 +9,15 @@ import java.util.Locale;
 final class AlarmConfirmation {
     private static final long MINUTE = 60_000L, DAY = 24 * 60 * MINUTE;
 
+    static String message(org.json.JSONObject alarm, long now, ZoneId zone, Locale locale) {
+        return message(alarm.optLong("nextTriggerAt", 0), now, zone, locale, alarm.has("targetAt"));
+    }
+
+    static String message(long triggerAt, long now, ZoneId zone, Locale locale, boolean fixed) {
+        if (fixed) return triggerAt > now ? "Alarm set for " + AlarmTimes.fixedDisplay(triggerAt) : null;
+        return message(triggerAt, now, zone, locale);
+    }
+
     static String message(long triggerAt, long now, ZoneId zone, Locale locale) {
         if (triggerAt <= now) return null;
         long delay = triggerAt - now;

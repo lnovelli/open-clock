@@ -109,6 +109,7 @@ public final class AlarmStore {
         try {
             stream=f.startWrite(); stream.write(state.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
             stream.flush(); stream.getFD().sync();
+            AlarmV2.checkAbsoluteReady(c);
             AlarmV2.checkExpiry();
             if(expiresAt!=0&&(System.currentTimeMillis()>expiresAt||android.os.SystemClock.elapsedRealtime()>deadlineElapsed))
                 throw new IllegalArgumentException("Request expired");
@@ -121,6 +122,7 @@ public final class AlarmStore {
             // Once rename has begun an I/O failure is an uncertain outcome. Keep
             // registrations for both possible durable states; never undo a receipt.
             if(stream!=null&&!finishingV2) f.failWrite(stream);
+            if(e instanceof AlarmV2.AbsoluteNotReady) throw e;
             throw new java.io.IOException("Could not persist alarm changes",e);
         }
         AlarmV2.didCommit();
@@ -141,6 +143,7 @@ public final class AlarmStore {
         while(keys.hasNext()) { String k=keys.next(); if(k.startsWith("_")) remove.add(k); }
         for(String k:remove) out.remove(k);
         if(!out.has("vibrationPattern")) out.put("vibrationPattern","basic");
+        if(a.has("_targetAt")) out.put("targetAt",a.getLong("_targetAt"));
         out.put("nextTriggerAt", a.optLong("_nextAt",0));
         if(a.optBoolean("_watchOnlySnooze")) out.put("watchOnlySnooze",true).put("ownershipWarning","Watch-only snooze; phone may still ring");
         // Expose pending snooze independently of the ordinary alarm time. Keep
@@ -209,6 +212,7 @@ public final class AlarmStore {
             if(!ids.add(id)||!(row.opt("enabled") instanceof Boolean)) throw new IllegalArgumentException("Invalid phone alarms");
             JSONObject clean=new JSONObject(row.toString()); clean.put("groupId",JSONObject.NULL);
             JSONObject validated=canonical(clean,null,1,new JSONArray());
+            importFixedSchedule(row,validated);
             AlarmIdentity.fallback(validated,row);
             if(validated.has("_uuid")&&!sourceUuids.add(validated.getString("_uuid")))
                 throw new IllegalArgumentException("Duplicate phone UUID");
@@ -221,6 +225,8 @@ public final class AlarmStore {
             }
             long next=integer(row,"nextTriggerAt",0,0,Long.MAX_VALUE);
             long snooze=integer(row,"snoozedUntil",0,0,Long.MAX_VALUE);
+            if(validated.has("_targetAt")&&next>0&&next!=(snooze>0?snooze:validated.getLong("_targetAt")))
+                throw new IllegalArgumentException("Inconsistent fixed instant in phone snapshot");
             validated.put("_sourceId",id).put("_sourceNext",next).put("_sourceSnooze",snooze);
             String pendingId=row.optString("occurrenceId","");
             String dismissedId=row.optString("lastDismissedOccurrenceId","");
@@ -797,6 +803,7 @@ public final class AlarmStore {
                     .put("vibrate",alarm.optBoolean("vibrate")).put("canSnooze",canSnooze(alarm));
                 for(String k:new String[]{"snoozeEnabled","snoozeMinutes","snoozeCount","vibrationPattern"})
                     if(alarm.has(k)) item.put(k,alarm.get(k));
+                if(alarm.has("_targetAt")) item.put("targetAt",alarm.getLong("_targetAt"));
                 item.put("snoozeUsed",session.optInt("snoozeUsed",0));
                 String occurrence=session.optString("occurrenceId","");
                 if(occurrenceId(occurrence)) item.put("occurrenceId",occurrence);
@@ -971,8 +978,37 @@ public final class AlarmStore {
         }}
         return a;
     }
+    /** The compatibility projection is constant UTC; the scheduler never reads it for fixed alarms. */
+    static void validateFixedSchedule(JSONObject row) throws JSONException {
+        if(!row.has("_targetAt")) return;
+        Object value=row.get("_targetAt");
+        if(!(value instanceof Integer||value instanceof Long)) throw new IllegalArgumentException("Invalid fixed instant");
+        long at=((Number)value).longValue();
+        if(at<=0||at>AlarmTimes.MAX_TARGET_AT) throw new IllegalArgumentException("Invalid fixed instant");
+        java.time.ZonedDateTime utc=AlarmTimes.utc(at);
+        if(utc.getHour()!=row.getInt("hour")||utc.getMinute()!=row.getInt("minute")
+                ||!utc.toLocalDate().toString().equals(row.getString("date"))||row.getJSONArray("days").length()!=0)
+            throw new IllegalArgumentException("Invalid fixed instant projection");
+        if(!row.optBoolean("_phoneFallback")&&row.has("_token")
+                &&row.getLong("_nextAt")!=row.optLong("_snoozeAt",at))
+            throw new IllegalArgumentException("Invalid fixed instant generation");
+    }
+    private static void importFixedSchedule(JSONObject source,JSONObject row) throws JSONException {
+        if(source.has("targetAt")) {
+            row.put("_targetAt",source.get("targetAt"));
+            validateFixedSchedule(row);
+        }
+    }
     public static synchronized JSONObject saveAlarm(Context c, JSONObject input) throws Exception {
         return saveAlarmInternal(c,input,null,null,0,0);
+    }
+    /** Only the opted-in Binder create calls this typed entry point; no private fields are mutable by JSON patch. */
+    static synchronized void saveAbsoluteAlarm(Context c,JSONObject options,long targetAt) throws Exception {
+        if(targetAt<=0||targetAt>AlarmTimes.MAX_TARGET_AT||options.has("id")) throw new IllegalArgumentException("Invalid fixed instant");
+        java.time.ZonedDateTime utc=AlarmTimes.utc(targetAt);
+        JSONObject input=new JSONObject(options.toString()).put("hour",utc.getHour()).put("minute",utc.getMinute())
+            .put("date",utc.toLocalDate().toString()).put("days",new JSONArray()).put("enabled",true);
+        saveAlarmInternal(c,input,null,null,0,0,null,-1,targetAt);
     }
     /** Create a one-shot occurrence due immediately, using the normal platform alarm path. */
     static synchronized JSONObject triggerNow(Context c, JSONObject input) throws Exception {
@@ -1016,9 +1052,9 @@ public final class AlarmStore {
         WearReceiptCapacityException() { super("Wear receipt capacity reached"); }
     }
     private static JSONObject saveAlarmInternal(Context c, JSONObject input, String node, String requestId, long expiresAt,long deadlineElapsed) throws Exception {
-        return saveAlarmInternal(c,input,node,requestId,expiresAt,deadlineElapsed,null,-1);
+        return saveAlarmInternal(c,input,node,requestId,expiresAt,deadlineElapsed,null,-1,0);
     }
-    private static JSONObject saveAlarmInternal(Context c, JSONObject input, String node, String requestId, long expiresAt,long deadlineElapsed,String epoch,long expectedRevision) throws Exception {
+    private static JSONObject saveAlarmInternal(Context c, JSONObject input, String node, String requestId, long expiresAt,long deadlineElapsed,String epoch,long expectedRevision,long targetAt) throws Exception {
         JSONObject s=state(c); JSONArray as=s.getJSONArray("alarms");
         boolean mutation=epoch!=null;
         if(mutation&&s.optLong("_wearRevision",0)!=expectedRevision) throw new IllegalArgumentException("Phone changed");
@@ -1038,13 +1074,24 @@ public final class AlarmStore {
         if(!edit&&as.length()>=500) throw new IllegalArgumentException("Alarm limit reached");
         JSONObject a=canonical(input,old,id,s.getJSONArray("groups"));
         boolean changed=old==null;
-        if(old!=null) for(String key:new String[]{"hour","minute","date","days","enabled"})
-            if(!String.valueOf(a.opt(key)).equals(String.valueOf(old.opt(key)))) changed=true;
+        if(old!=null) {
+            for(String key:new String[]{"hour","minute","date","days"})
+                if(!String.valueOf(a.opt(key)).equals(String.valueOf(old.opt(key)))) {
+                    if(old.has("_targetAt")) throw new IllegalArgumentException("This alarm has a fixed instant; its schedule cannot be edited");
+                    changed=true;
+                }
+            changed|=a.optBoolean("enabled")!=old.optBoolean("enabled");
+        }
         if(changed) {
             List<String> remove=new ArrayList<>(); Iterator<String> runtime=a.keys();
             while(runtime.hasNext()) { String key=runtime.next(); if(key.startsWith("_")) remove.add(key); }
             for(String key:remove) a.remove(key);
             if(old!=null) AlarmIdentity.preserve(old,a);
+            if(targetAt>0) a.put("_targetAt",targetAt);
+            if(old!=null&&old.has("_targetAt")) {
+                a.put("_targetAt",old.getLong("_targetAt"));
+                if(old.optBoolean("_absoluteFired")) a.put("_absoluteFired",true);
+            }
             if(old!=null&&occurrenceId(old.optString("_lastDismissedOccurrenceId","")))
                 a.put("_lastDismissedOccurrenceId",old.getString("_lastDismissedOccurrenceId"));
             if(old!=null&&occurrenceId(old.optString("_lastDismissedSessionToken","")))
@@ -1054,7 +1101,10 @@ public final class AlarmStore {
             if(a.getBoolean("enabled")) {
                 int enabled=0; for(int i=0;i<as.length();i++) if(as.getJSONObject(i).optBoolean("enabled")&&as.getJSONObject(i).optLong("id")!=id) enabled++;
                 if(enabled>=450) throw new IllegalArgumentException("At most 450 enabled alarms (scheduling recovery headroom)");
-                requireAccess(c); prepare(c,a,System.currentTimeMillis());
+                requireAccess(c);
+                long now=System.currentTimeMillis();
+                AlarmV2.checkAbsoluteTarget(now);
+                prepare(c,a,now);
             }
         }
         if(edit) as.put(index(as,id),a); else { as.put(a); s.put("nextId",followingId); }
@@ -1167,7 +1217,7 @@ public final class AlarmStore {
         if("edit".equals(op)) {
             validateWearPatch(patch);
             JSONObject input=new JSONObject(patch.toString()).put("id",id);
-            return saveAlarmInternal(c,input,node,requestId,expiresAt,deadlineElapsed,epoch,revision);
+            return saveAlarmInternal(c,input,node,requestId,expiresAt,deadlineElapsed,epoch,revision,0);
         }
         if(!"delete".equals(op)||patch!=null) throw new IllegalArgumentException("Invalid operation");
         JSONObject s=state(c); JSONArray as=s.getJSONArray("alarms");
@@ -1230,6 +1280,12 @@ public final class AlarmStore {
         Set<Integer> ds=new HashSet<>(); JSONArray arr=a.getJSONArray("days"); for(int i=0;i<arr.length();i++) ds.add(arr.getInt(i)); return ds;
     }
     private static long next(JSONObject a,long now) throws Exception {
+        if(a.has("_targetAt")) {
+            if(a.optBoolean("_phoneFallback")) throw new IllegalArgumentException("Phone one-shot occurrence is unknown or expired");
+            long at=a.getLong("_targetAt");
+            if(a.optBoolean("_absoluteFired")||at<=now) throw new IllegalArgumentException("Fixed alarm instant has passed or already rang");
+            return at;
+        }
         String date=a.isNull("date")?null:a.getString("date");
         // A date-less one-shot acquires a concrete occurrence on its first save;
         // restoration must never silently turn a missed one-shot into a daily alarm.
@@ -1258,7 +1314,7 @@ public final class AlarmStore {
     }
     private static void prepare(Context c,JSONObject a,long now,boolean stagePhone) throws Exception {
         long at=a.optLong("_snoozeAt",0); if(at<=0) at=next(a,now);
-        if(at<=now) at=now+1000;
+        if(at<=now&&!a.has("_targetAt")) at=now+1000;
         if(a.isNull("date")&&a.getJSONArray("days").length()==0&&!a.has("_occurrenceDate"))
             a.put("_occurrenceDate",java.time.Instant.ofEpochMilli(at).atZone(ZoneId.systemDefault()).toLocalDate().toString());
         a.put("_token",UUID.randomUUID().toString()).put("_nextAt",at);
@@ -1269,7 +1325,11 @@ public final class AlarmStore {
         a.remove("_retryAt");
     }
     private static void install(Context c,JSONObject a) throws Exception {
-        long at=Math.max(a.getLong("_nextAt"),System.currentTimeMillis()+1000);
+        long at=a.getLong("_nextAt"), now=System.currentTimeMillis();
+        AlarmV2.checkAbsoluteTarget(now);
+        // No app-imposed rounding or minimum delay for a future fixed instant.
+        // Keep the existing prompt catch-up for due generations.
+        if(!a.has("_targetAt")||at<=now) at=Math.max(at,now+1000);
         boolean existing=trigger(c,a,PendingIntent.FLAG_NO_CREATE)!=null;
         PendingIntent fire=trigger(c,a,PendingIntent.FLAG_UPDATE_CURRENT);
         Intent show=new Intent(c,MainActivity.class).setAction("com.openclock.SHOW_ALARM").setData(Uri.parse("openclock://alarm/"+a.getLong("id")));
@@ -1375,7 +1435,8 @@ public final class AlarmStore {
     /** Returns active state only after matching the exact persisted generation and trigger time. */
     static synchronized boolean fire(Context c,long id,String token) throws Exception {
         JSONObject s=state(c); JSONObject a=find(s.getJSONArray("alarms"),id); long now=System.currentTimeMillis();
-        if(a==null||!a.optBoolean("enabled")||!token.equals(a.optString("_token"))||a.optLong("_nextAt")>now+1500) return false;
+        if(a==null||!a.optBoolean("enabled")||!token.equals(a.optString("_token"))
+                ||a.optLong("_nextAt")>now+(a.has("_targetAt")?0:1500)) return false;
         long phoneExpiry=a.optLong("_phoneActiveExpiresAt",0);
         if(phoneExpiry>0&&phoneExpiry<=now) {
             JSONObject old=new JSONObject(a.toString());
@@ -1404,6 +1465,7 @@ public final class AlarmStore {
         String occurrence=a.optBoolean("_phoneFallback")?a.optString("_phoneOccurrenceId",""):token;
         a.remove("_phoneOccurrenceId");
         a.remove("_immediate"); a.remove("_token"); a.remove("_nextAt"); a.remove("_snoozeAt"); a.remove("_snoozeUsed"); a.remove("_phoneFirstAt"); a.remove("_phoneActiveExpiresAt");
+        if(a.has("_targetAt")&&!a.optBoolean("_phoneFallback")) a.put("_absoluteFired",true);
         JSONObject session=new JSONObject().put("token",UUID.randomUUID().toString()).put("startedAt",now)
             .put("bootCount",bootCount(c)).put("startedElapsed",android.os.SystemClock.elapsedRealtime()).put("snoozeUsed",count);
         if(occurrenceId(occurrence)) session.put("occurrenceId",occurrence);
@@ -2116,6 +2178,7 @@ public final class AlarmStore {
             List<String> remove=new ArrayList<>(); Iterator<String> keys=a.keys();
             while(keys.hasNext()) { String k=keys.next(); if(k.startsWith("_phone")) remove.add(k); }
             for(String k:remove) a.remove(k);
+            a.remove("_targetAt"); // A legacy watch-only branch is not the phone's original fixed schedule.
             java.time.ZonedDateTime date=java.time.Instant.ofEpochMilli(at).atZone(ZoneId.systemDefault());
             a.put("days",new JSONArray()).put("date",date.toLocalDate().toString()).put("hour",date.getHour()).put("minute",date.getMinute())
                 .put("_watchOnlySnooze",true); changed=true;
@@ -2331,6 +2394,7 @@ public final class AlarmStore {
                 JSONObject input=new JSONObject((phoneAlarm==null?r.getJSONObject("template"):phoneAlarm).toString()); input.remove("groupId");
                 input.put("enabled",true);
                 replacement=canonical(input,null,s.getLong("nextId"),s.getJSONArray("groups"));
+                if(phoneAlarm!=null) importFixedSchedule(phoneAlarm,replacement);
                 AlarmIdentity.fallback(replacement,phoneAlarm==null?new JSONObject():phoneAlarm);
                 s.put("nextId",s.getLong("nextId")+1);
             } else replacement=new JSONObject(old.toString());

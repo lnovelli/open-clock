@@ -713,6 +713,13 @@ public class MainActivity extends Activity {
 
     private void beginEdit(JSONObject alarm, boolean phone, JSONObject target) {
         try {
+            if (alarm.has("targetAt")) {
+                new AlertDialog.Builder(this).setTitle("Fixed instant")
+                        .setMessage(AlarmTimes.fixedDisplay(alarm.getLong("targetAt"))
+                                + "\n\nThis alarm stays at the same instant across time zones. Edit its settings on the phone.")
+                        .setPositiveButton("Close", null).show();
+                return;
+            }
             if (phone && (target == null || mutationBlocked())) { toast("Check the previous phone change first"); return; }
             interruptedOperation = false;
             editingId = alarm.getLong("id"); editingOriginal = alarm.toString();
@@ -808,20 +815,25 @@ public class MainActivity extends Activity {
             complicationScrollRow = row;
         row.setPadding(dp(14), dp(8), dp(8), dp(8)); row.setMinimumHeight(dp(66)); row.setBackground(shape(CARD, 26));
         LinearLayout details = column(); details.setGravity(Gravity.CENTER_VERTICAL);
-        TextView time = text(String.format(Locale.getDefault(), "%02d:%02d", a.optInt("hour"), a.optInt("minute")), 22, WHITE, true);
+        boolean fixed = a.has("targetAt");
+        String displayTime = fixed ? AlarmTimes.fixedTime(a.optLong("targetAt"))
+                : String.format(Locale.getDefault(), "%02d:%02d", a.optInt("hour"), a.optInt("minute"));
+        TextView time = text(displayTime, fixed ? 18 : 22, WHITE, true);
         LinearLayout timeLine = new LinearLayout(this); timeLine.setGravity(Gravity.CENTER_VERTICAL);
         timeLine.addView(time, new LinearLayout.LayoutParams(-2, -2, 1));
         AlarmOutputIcons.addTo(timeLine, a, MUTED, 14);
         details.addView(timeLine, new LinearLayout.LayoutParams(-2, -2)); String l = a.optString("label", "").trim();
-        String schedule = schedule(a); TextView sub = text((l.isEmpty() ? "Alarm" : l) + " · " + schedule, 11, MUTED, false);
+        String schedule = schedule(a);
+        TextView sub = text(fixed ? schedule + (l.isEmpty() ? "" : "\n" + l)
+                : (l.isEmpty() ? "Alarm" : l) + " · " + schedule, 11, MUTED, false);
         sub.setMaxLines(3); details.addView(sub);
         // The store owns pending state: even a past deadline can remain queued
         // or have a scheduling error, and must not disappear based on the clock.
         long snoozedUntil = a.optLong("snoozedUntil", 0);
         String snoozeDescription = "";
         if (snoozedUntil > 0) {
-            snoozeDescription = "Snoozed until " + new java.text.SimpleDateFormat("HH:mm · EEE, d MMM yyyy", Locale.getDefault())
-                    .format(new java.util.Date(snoozedUntil));
+            snoozeDescription = "Snoozed until " + (fixed ? AlarmTimes.fixedDisplay(snoozedUntil)
+                    : new java.text.SimpleDateFormat("HH:mm · EEE, d MMM yyyy", Locale.getDefault()).format(new java.util.Date(snoozedUntil)));
             TextView snooze = text(snoozeDescription, 11, BLUE, true);
             snooze.setPadding(dp(6), dp(3), dp(6), dp(3));
             snooze.setBackground(shape(0xff343b50, 10));
@@ -835,7 +847,8 @@ public class MainActivity extends Activity {
         row.addView(details, new LinearLayout.LayoutParams(0, -2, 1));
         final long id = a.optLong("id", -1); final boolean old = a.optBoolean("enabled", false);
         Switch toggle = new Switch(this); toggle.setMinWidth(dp(48)); toggle.setMinHeight(dp(48));
-        toggle.setChecked(old); toggle.setContentDescription((phone ? "Phone" : "Watch") + " alarm " + time.getText() + (l.isEmpty() ? "" : ", " + l));
+        toggle.setChecked(old); toggle.setContentDescription((phone ? "Phone" : "Watch") + " alarm " + time.getText()
+                + (fixed ? " UTC" : "") + (l.isEmpty() ? "" : ", " + l));
         if (phone && (id <= 0 || !connected(snapshot()))) toggle.setEnabled(false);
         toggle.setOnCheckedChangeListener((button, checked) -> {
             if (work.busy()) { button.setOnCheckedChangeListener(null); button.setChecked(old); return; }
@@ -850,7 +863,7 @@ public class MainActivity extends Activity {
         details.setContentDescription((phone ? "Phone" : "Watch") + " alarm " + time.getText() + AlarmOutputIcons.description(a)
                 + ", " + sub.getText() + (snoozeDescription.isEmpty() ? "" : ", " + snoozeDescription)
                 + (!error.isEmpty() && !"null".equals(error) ? ", Not scheduled: " + error : "")
-                + ". Tap to edit; swipe left to delete, or touch and hold for actions.");
+                + (fixed ? ". Tap for details" : ". Tap to edit") + "; swipe left to delete, or touch and hold for actions.");
         details.setOnClickListener(v -> openAlarmRow(a, phone, false));
         details.setOnLongClickListener(v -> { openAlarmRow(a, phone, true); return true; });
         row.setOnClickListener(v -> openAlarmRow(a, phone, false));
@@ -959,6 +972,10 @@ public class MainActivity extends Activity {
     }
     private void openAlarmRow(JSONObject displayed, boolean phone, boolean actions, boolean directDelete) {
         if (work.busy() || !data.available) return;
+        if (displayed.has("targetAt") && !actions && !directDelete) {
+            beginEdit(displayed, phone, null); // Read-only fixed time works offline too.
+            return;
+        }
         if (!phone) {
             if (directDelete) confirmDelete(displayed, false, null);
             else if (actions) alarmActions(displayed, false, null);
@@ -1012,6 +1029,7 @@ public class MainActivity extends Activity {
         }
     }
     private String schedule(JSONObject a) {
+        if (a.has("targetAt")) return "Fixed instant · " + a.optString("date") + " UTC";
         if (a.has("date") && !a.isNull("date")) return a.optString("date", "");
         JSONArray days = a.optJSONArray("days");
         if (days == null || days.length() == 0) return "Once";
@@ -1057,9 +1075,10 @@ public class MainActivity extends Activity {
         catch(Exception unavailable) { note("Committed watch fallback state unavailable"); return; }
         for(int i=0;i<committed.retained.length();i++) {
             JSONObject row=committed.retained.optJSONObject(i);
+            long next = row.optLong("nextTriggerAt");
             TextView retained=text("Retained phone fallback (uncertain): "+row.optString("label")+" · "+
-                (row.optBoolean("ringing")?"ringing":row.optLong("nextTriggerAt")>0?
-                    new java.text.SimpleDateFormat("HH:mm · EEE, d MMM",Locale.getDefault()).format(new java.util.Date(row.optLong("nextTriggerAt"))):"check scheduling"),12,BLUE,false);
+                (row.optBoolean("ringing")?"ringing":next>0?(row.has("targetAt")?AlarmTimes.fixedDisplay(next):
+                    new java.text.SimpleDateFormat("HH:mm · EEE, d MMM",Locale.getDefault()).format(new java.util.Date(next))):"check scheduling"),12,BLUE,false);
             add(retained,8);
             if(complicationScrollPending&&complicationScrollRow==null&&("fallback:"+row.optLong("id")).equals(complicationScrollKey)) complicationScrollRow=retained;
         }
@@ -1092,7 +1111,7 @@ public class MainActivity extends Activity {
                     if (candidate != null && candidate.optLong("id", -1) == id) { row = candidate; break; }
                 }
                 // Capture only the row paired with the command's cached revision.
-                final String cachedDate = row != null && row.opt("date") instanceof String ? row.optString("date") : "";
+                final String cachedDate = row != null && !row.has("targetAt") && row.opt("date") instanceof String ? row.optString("date") : "";
                 final int cachedHour = row == null ? -1 : row.optInt("hour", -1);
                 final int cachedMinute = row == null ? -1 : row.optInt("minute", -1);
                 PhoneSync.commandWithRevision(app, new JSONObject().put("op", "setEnabled").put("id", id).put("enabled", enabled),
@@ -1321,7 +1340,7 @@ public class MainActivity extends Activity {
         }, true, true);
     }
     private static boolean sameEditableAlarm(JSONObject a, JSONObject b) {
-        for (String key : new String[]{"hour", "minute", "label", "sound", "vibrate", "date", "days",
+        for (String key : new String[]{"targetAt", "hour", "minute", "label", "sound", "vibrate", "date", "days",
                 "enabled", "groupId", "snoozeEnabled", "snoozeMinutes", "snoozeCount", "vibrationPattern"})
             if (!String.valueOf(a.opt(key)).equals(String.valueOf(b.opt(key)))) return false;
         return true;
@@ -1370,7 +1389,7 @@ public class MainActivity extends Activity {
             long now = System.currentTimeMillis();
             if ((phone || (data.available && data.accessProblem == null)) && alarm != null
                     && alarm.optBoolean("enabled") && alarm.isNull("schedulingError"))
-                message = AlarmConfirmation.message(alarm.optLong("nextTriggerAt", 0), now,
+                message = AlarmConfirmation.message(alarm, now,
                         ZoneId.systemDefault(), Locale.getDefault());
         } catch (RuntimeException ignored) { /* Save succeeded; formatting must not report it as failed. */ }
         toast(message == null ? (phone ? "Phone alarm" : "Watch alarm")
