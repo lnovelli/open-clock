@@ -91,7 +91,11 @@ public final class WearPhoneListener extends WearableListenerService {
         boolean write=CompanionProtocol.CREATE.equals(message.operation);
         JSONObject alarm=null;
         if(write) {
-            requireKeys(payload,"hour","minute","date","label","sound","vibrate","nonce");
+            if(payload.length()==7) requireAllowed(payload,"hour","minute","date","label","sound","vibrate","nonce");
+            else if(payload.length()==8) requireAllowed(payload,"hour","minute","date","timeZone","label","sound","vibrate","nonce");
+            else throw new IllegalArgumentException("Invalid create fields");
+            for(String key:new String[]{"hour","minute","date","label","sound","vibrate","nonce"})
+                if(!payload.has(key)) throw new IllegalArgumentException("Missing field");
             long hour=CompanionProtocol.integer(payload,"hour"), minute=CompanionProtocol.integer(payload,"minute");
             String date=payload.getString("date"), label=payload.getString("label");
             if(hour<0||hour>23||minute<0||minute>59||!(payload.get("date") instanceof String)||
@@ -100,6 +104,7 @@ public final class WearPhoneListener extends WearableListenerService {
             if(!date.isEmpty()) AlarmTimes.parseDate(date);
             alarm=new JSONObject().put("hour",hour).put("minute",minute).put("label",label)
                 .put("sound",payload.getBoolean("sound")).put("vibrate",payload.getBoolean("vibrate"));
+            if(payload.has("timeZone")) alarm.put("timeZone",payload.get("timeZone"));
             if(!date.isEmpty()) alarm.put("date",date);
         } else if(payload.length()!=1) return;
         JSONObject receipt=null;

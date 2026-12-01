@@ -58,7 +58,7 @@ final class WatchAlarmEditorController {
         Calendar c = Calendar.getInstance();
         a.hour = c.get(Calendar.HOUR_OF_DAY); a.minute = c.get(Calendar.MINUTE);
         a.month = c.get(Calendar.MONTH) + 1; a.day = c.get(Calendar.DAY_OF_MONTH);
-        a.hasDate = false; a.sound = false; a.vibrate = true; a.label = "";
+        a.hasDate = false; a.sound = false; a.vibrate = true; a.label = ""; a.timeZone="";
         a.editingId = -1; a.editingOriginal = ""; a.editingTarget = ""; a.dateChanged = false; a.dateChosen = false; a.chosenDate = "";
         a.draftCreateId = ""; a.work.draftRequestId = ""; a.interruptedOperation = false;
         a.createOnPhone = phone; a.page = 1; a.render();
@@ -79,6 +79,7 @@ final class WatchAlarmEditorController {
             a.editingTarget = phone ? target.toString() : "";
             a.hour = alarm.getInt("hour"); a.minute = alarm.getInt("minute");
             a.label = alarm.optString("label", ""); a.sound = alarm.optBoolean("sound", true);
+            a.timeZone = alarm.isNull("timeZone")?"":alarm.optString("timeZone","");
             a.vibrate = alarm.optBoolean("vibrate", true); a.dateChanged = false; a.dateChosen = false;
             String savedDate = alarm.isNull("date") ? "" : alarm.optString("date", "");
             a.chosenDate = savedDate;
@@ -94,7 +95,7 @@ final class WatchAlarmEditorController {
             return a.hour != old.getInt("hour") || a.minute != old.getInt("minute")
                 || !a.label.trim().equals(old.optString("label", "").trim())
                 || a.sound != old.optBoolean("sound", true) || a.vibrate != old.optBoolean("vibrate", true)
-                || a.dateChanged;
+                || a.dateChanged || !a.timeZone.equals(old.isNull("timeZone")?"":old.optString("timeZone",""));
         } catch (Exception e) { return true; }
     }
 
@@ -140,6 +141,9 @@ final class WatchAlarmEditorController {
         a.content.addView(row2, new LinearLayout.LayoutParams(-1, 0, 1));
         a.renderedCreateStatus = a.phone.draftCreateStatus();
         boolean blocked = a.interruptedOperation || (a.createOnPhone && (a.editingId <= 0 ? a.phone.createBlocked() : a.phone.mutationBlocked()));
+        Button zoneButton = a.button(a.timeZone.isEmpty()?"Time zone\nDevice": "Time zone\n"+a.timeZone, a.CARD, this::chooseTimeZone);
+        zoneButton.setMaxLines(2); zoneButton.setAutoSizeTextTypeUniformWithConfiguration(8,11,1,android.util.TypedValue.COMPLEX_UNIT_SP);
+        a.content.addView(zoneButton,new LinearLayout.LayoutParams(-1,a.dp(44)));
         Button saveButton = a.button(a.interruptedOperation ? "Check list first" : blocked ? "Phone pending" : "Save", 0xff43557d, this::save);
         saveButton.setEnabled(!blocked); saveButton.setAlpha(blocked ? .5f : 1f);
         a.content.addView(saveButton, new LinearLayout.LayoutParams(-1, a.dp(48)));
@@ -168,6 +172,19 @@ final class WatchAlarmEditorController {
             .setPositiveButton("Done", (d, w) -> { a.label = input.getText().toString(); if (a.page == 2) a.render(); }).create();
         dialog.setOnCancelListener(d -> { a.label = before; }); dialog.show();
     }
+    void chooseTimeZone() {
+        java.util.List<String> ids=new java.util.ArrayList<>(java.time.ZoneId.getAvailableZoneIds());
+        java.util.Collections.sort(ids); ids.add(0,"");
+        String[] labels=new String[ids.size()]; int selected=0;
+        for(int i=0;i<ids.size();i++) {
+            labels[i]=ids.get(i).isEmpty()?"Device (follows travel)":ids.get(i);
+            if(ids.get(i).equals(a.timeZone)) selected=i;
+        }
+        new AlertDialog.Builder(a).setTitle("Alarm time zone").setSingleChoiceItems(labels,selected,(d,which)->{
+            a.timeZone=ids.get(which); d.dismiss(); a.render();
+        }).setNegativeButton("Cancel",null).show();
+    }
+
     void dateDialog() {
         final int[] selection = {a.month, a.day};
         final String draft = saveDraftKey();
@@ -188,8 +205,9 @@ final class WatchAlarmEditorController {
         dialog.setOnShowListener(x -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
             try {
                 if (!editorReady() || !draft.equals(saveDraftKey())) { dialog.dismiss(); return; }
+                ZoneId chosenZone=a.timeZone.isEmpty()?ZoneId.systemDefault():ZoneId.of(a.timeZone);
                 LocalDate chosen = WatchDateChoice.resolve(selection[0], selection[1], a.hour, a.minute,
-                        System.currentTimeMillis(), ZoneId.systemDefault());
+                        System.currentTimeMillis(), chosenZone);
                 dialog.dismiss();
                 boolean repeats = false;
                 if (a.editingId > 0) {
@@ -224,7 +242,7 @@ final class WatchAlarmEditorController {
         return a.registered && a.resumed && !a.isFinishing() && !a.isDestroyed() && a.page == 2 && !a.work.busy();
     }
     String saveDraftKey() {
-        return new JSONArray().put(a.page).put(a.hour).put(a.minute).put(a.month).put(a.day).put(a.hasDate)
+        return new JSONArray().put(a.page).put(a.hour).put(a.minute).put(a.month).put(a.day).put(a.hasDate).put(a.timeZone)
             .put(a.sound).put(a.vibrate).put(a.label).put(a.createOnPhone).put(a.editingId)
             .put(a.editingOriginal).put(a.editingTarget).put(a.dateChanged).put(a.dateChosen).put(a.chosenDate)
             .put(a.draftCreateId).put(a.interruptedOperation).toString();
@@ -236,7 +254,7 @@ final class WatchAlarmEditorController {
             a.toast("Alarm changed; review it and save again"); return;
         }
         try {
-            ZoneId zone = ZoneId.systemDefault(); long now = System.currentTimeMillis();
+            ZoneId zone = a.timeZone.isEmpty()?ZoneId.systemDefault():ZoneId.of(a.timeZone); long now = System.currentTimeMillis();
             if (expectedZone != null && !expectedZone.equals(zone.getId()))
                 throw new IllegalArgumentException("Time zone changed; review the alarm and save again");
             LocalDate date = a.hasDate && (a.editingId <= 0 || a.dateChanged || a.dateChosen)
@@ -276,7 +294,8 @@ final class WatchAlarmEditorController {
     boolean scheduleChanged() {
         try {
             JSONObject old = new JSONObject(a.editingOriginal);
-            return a.hour != old.getInt("hour") || a.minute != old.getInt("minute") || a.dateChanged;
+            return a.hour != old.getInt("hour") || a.minute != old.getInt("minute") || a.dateChanged
+                    || !a.timeZone.equals(old.isNull("timeZone")?"":old.optString("timeZone",""));
         } catch (Exception e) { return true; }
     }
     void saveEdit(LocalDate date) throws Exception {
@@ -292,6 +311,8 @@ final class WatchAlarmEditorController {
             patch.put("date", date == null ? JSONObject.NULL : date.toString());
             if (date != null) patch.put("days", new JSONArray());
         }
+        String oldZone=original.isNull("timeZone")?"":original.optString("timeZone","");
+        if(!a.timeZone.equals(oldZone)) patch.put("timeZone",a.timeZone.isEmpty()?JSONObject.NULL:a.timeZone);
         if (a.createOnPhone) { savePhoneEdit(patch); return; }
         final long id = a.editingId;
         a.diskAction(app -> {
@@ -304,7 +325,7 @@ final class WatchAlarmEditorController {
         }, true, true);
     }
     static boolean sameEditableAlarm(JSONObject a, JSONObject b) {
-        for (String key : new String[]{"targetAt", "hour", "minute", "label", "sound", "vibrate", "date", "days",
+        for (String key : new String[]{"targetAt", "hour", "minute", "label", "sound", "vibrate", "date", "days", "timeZone",
                 "enabled", "groupId", "snoozeEnabled", "snoozeMinutes", "snoozeCount", "vibrationPattern"})
             if (!String.valueOf(a.opt(key)).equals(String.valueOf(b.opt(key)))) return false;
         return true;
@@ -328,6 +349,7 @@ final class WatchAlarmEditorController {
         JSONObject alarm = new JSONObject().put("hour", a.hour).put("minute", a.minute)
             .put("label", cleanLabel).put("date", date == null ? JSONObject.NULL : date.toString())
             .put("sound", a.sound).put("vibrate", a.vibrate);
+        alarm.put("timeZone",a.timeZone.isEmpty()?JSONObject.NULL:a.timeZone);
         a.startPhoneOperation((app, op) -> {
             JSONObject before = PhoneSync.pendingCreate(app);
             String previous = before == null ? "" : before.optString("requestId");
@@ -344,6 +366,7 @@ final class WatchAlarmEditorController {
             JSONObject alarm = new JSONObject().put("hour", a.hour).put("minute", a.minute).put("label", a.label.trim())
                 .put("date", date == null ? JSONObject.NULL : date.toString()).put("days", new JSONArray())
                 .put("sound", a.sound).put("vibrate", a.vibrate).put("enabled", true).put("groupId", JSONObject.NULL);
+            alarm.put("timeZone",a.timeZone.isEmpty()?JSONObject.NULL:a.timeZone);
             a.diskAction(app -> AlarmStore.saveAlarm(app, alarm), true, true);
         } catch (Exception e) { a.toast(AlarmStore.message(e)); }
     }

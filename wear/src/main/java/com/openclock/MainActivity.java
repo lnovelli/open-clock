@@ -80,7 +80,7 @@ public class MainActivity extends Activity {
     boolean dateChanged, dateChosen;
     String chosenDate = "";
     String draftCreateId = "", renderedCreateStatus = "";
-    String label = "";
+    String label = "", timeZone = "";
     String phoneNotice = "";
     boolean registered, resumed;
     final Handler uiHandler = new Handler(Looper.getMainLooper());
@@ -120,7 +120,7 @@ public class MainActivity extends Activity {
             minute = state.getInt("minute", minute); month = state.getInt("month", month);
             day = state.getInt("day", day); hasDate = state.getBoolean("hasDate", false);
             sound = state.getBoolean("sound", false); vibrate = state.getBoolean("vibrate", true);
-            label = state.getString("label", "");
+            label = state.getString("label", ""); timeZone=state.getString("timeZone","");
             createOnPhone = state.getBoolean("createOnPhone", false);
             draftCreateId = state.getString("draftCreateId", "");
             editingId = state.getLong("editingId", -1); editingOriginal = state.getString("editingOriginal", "");
@@ -206,6 +206,7 @@ public class MainActivity extends Activity {
         out.putInt("page", page); out.putInt("hour", hour); out.putInt("minute", minute);
         out.putInt("month", month); out.putInt("day", day); out.putBoolean("hasDate", hasDate);
         out.putBoolean("sound", sound); out.putBoolean("vibrate", vibrate); out.putString("label", label);
+        out.putString("timeZone",timeZone);
         out.putBoolean("createOnPhone", createOnPhone);
         out.putString("draftCreateId", work.draftRequestId.isEmpty() ? draftCreateId : work.draftRequestId);
         out.putLong("editingId", editingId); out.putString("editingOriginal", editingOriginal);

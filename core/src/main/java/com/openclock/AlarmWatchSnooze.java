@@ -211,7 +211,7 @@ final class AlarmWatchSnooze {
                 replacement.remove("_phoneActiveExpiresAt"); replacement.remove("_phoneActiveToken"); replacement.remove("_phoneFirstAt");
                 replacement.put("_phoneSnoozeReceipt",new JSONObject(receipt.toString()));
                 replacement.remove("_active"); replacement.remove("_phoneLocalSnooze"); replacement.remove("_phoneRetired"); replacement.remove("_phoneSnoozeCountUnknown");
-                String signature=replacement.getInt("hour")+":"+replacement.getInt("minute")+":"+replacement.optString("date")+":"+replacement.getJSONArray("days").toString();
+                String signature=replacement.getInt("hour")+":"+replacement.getInt("minute")+":"+replacement.optString("date")+":"+replacement.getJSONArray("days").toString()+":"+replacement.optString("timeZone");
                 if(replacement.getJSONArray("days").length()==0) signature+=":"+receipt.getLong("snoozeAt");
                 replacement.put("_phoneSignature",signature);
                 replacement.put("enabled",true).put("_phoneFallback",true).put("_phoneNode",r.getString("node"))
@@ -261,7 +261,7 @@ final class AlarmWatchSnooze {
             if(at<=System.currentTimeMillis()-AlarmStore.RING_TIMEOUT) {
                 r.put("state","expired").put("error","Snooze missed while watch unavailable"); AlarmStoreRepository.commit(c,s); return new JSONObject(r.toString());
             }
-            java.time.ZonedDateTime date=java.time.Instant.ofEpochMilli(at).atZone(ZoneId.systemDefault());
+            java.time.ZonedDateTime date=java.time.Instant.ofEpochMilli(at).atZone(AlarmTimes.zone(input));
             input.put("hour",date.getHour()).put("minute",date.getMinute()).put("date",date.toLocalDate().toString());
             JSONObject branch=AlarmStoreCodec.canonical(input,null,id,s.getJSONArray("groups"));
             branch.put("_watchOnlySnooze",true).put("_watchSnoozeRequest",requestId).put("_snoozeAt",at).put("_snoozeUsed",r.getInt("used")+1);

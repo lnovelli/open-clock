@@ -339,13 +339,15 @@ final class WatchAlarmListController {
     }
     String schedule(JSONObject a) {
         if (a.has("targetAt")) return "Fixed instant · " + a.optString("date") + " UTC";
-        if (a.has("date") && !a.isNull("date")) return a.optString("date", "");
+        String zone=a.isNull("timeZone")?"":a.optString("timeZone","");
+        String suffix=zone.isEmpty()?"":" · "+zone;
+        if (a.has("date") && !a.isNull("date")) return a.optString("date", "")+suffix;
         JSONArray days = a.optJSONArray("days");
-        if (days == null || days.length() == 0) return "Once";
-        if (days.length() == 7) return "Every day";
+        if (days == null || days.length() == 0) return "Once"+suffix;
+        if (days.length() == 7) return "Every day"+suffix;
         String[] names = {"", "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
         StringBuilder s = new StringBuilder();
         for (int i = 0; i < days.length(); i++) { int d = days.optInt(i); if (d >= 1 && d <= 7) { if (s.length() > 0) s.append(", "); s.append(names[d]); } }
-        return s.length() == 0 ? "Schedule unavailable" : s.toString();
+        return (s.length() == 0 ? "Schedule unavailable" : s.toString())+suffix;
     }
 }

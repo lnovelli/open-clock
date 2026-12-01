@@ -62,7 +62,7 @@ final class PhoneAlarmEditorController {
         a.draft = new JSONObject();
         try {
             a.draft.put("hour", now.get(Calendar.HOUR_OF_DAY)); a.draft.put("minute", now.get(Calendar.MINUTE));
-            a.draft.put("date", JSONObject.NULL); a.draft.put("days", new JSONArray());
+            a.draft.put("date", JSONObject.NULL); a.draft.put("days", new JSONArray()); a.draft.put("timeZone", JSONObject.NULL);
             a.draft.put("label", ""); a.draft.put("enabled", true); a.draft.put("sound", false);
             a.draft.put("vibrate", true); a.draft.put("snoozeEnabled", true);
             a.draft.put("snoozeMinutes", 5); a.draft.put("snoozeCount", 3); a.draft.put("groupId", JSONObject.NULL);
@@ -111,6 +111,10 @@ final class PhoneAlarmEditorController {
 
         LinearLayout options = a.card(a.WHITE, 20);
         if (!fixed) {
+            LinearLayout zoneRow = a.optionRow("Time zone", "");
+            a.timeZoneValue = (TextView) ((LinearLayout) zoneRow.getChildAt(0)).getChildAt(1);
+            zoneRow.setOnClickListener(v -> chooseTimeZone());
+            options.addView(zoneRow);
             LinearLayout dateRow = a.optionRow("Date", "");
             a.dateValue = (TextView) ((LinearLayout) dateRow.getChildAt(0)).getChildAt(1);
             dateRow.setOnClickListener(v -> chooseDate());
@@ -181,8 +185,8 @@ final class PhoneAlarmEditorController {
         groupRow.setOnClickListener(v -> chooseGroup());
         options.addView(groupRow);
         a.addBlock(a.body, options, 12);
-        TextView policy = a.text(fixed ? "This alarm is tied to one instant, shown in UTC. Changing time zones does not move it. You can edit its settings, but not its date or time. Older watch apps cannot show or ring this alarm."
-                : "Choose a date for a one-time alarm, or weekdays for a weekly alarm. With neither selected, it rings once at the next occurrence.", 12, a.MUTED);
+        TextView policy = a.text(fixed ? "This alarm is tied to one instant, shown in UTC. Changing time zones does not move it. You can edit its settings, but not its date or time."
+                : "Choose Device time zone for a floating alarm that follows travel, or a named time zone for an alarm fixed to that region. Date and weekday choices use the selected zone.", 12, a.MUTED);
         policy.setPadding(a.dp(8), a.dp(8), a.dp(8), a.dp(8));
         a.body.addView(policy);
         if (a.draft.has("id")) {
@@ -212,6 +216,7 @@ final class PhoneAlarmEditorController {
 
     void refreshEditorValues() {
         if (!a.draft.has("targetAt")) {
+            a.timeZoneValue.setText(a.draft.isNull("timeZone")?"Device time zone · follows travel":"Fixed · "+a.draft.optString("timeZone"));
             String date = a.draft.optString("date", "");
             if (a.draft.isNull("date") || date.isEmpty()) a.dateValue.setText("Next occurrence");
             else {
@@ -250,6 +255,22 @@ final class PhoneAlarmEditorController {
                 }).setNegativeButton("Cancel", null).show();
     }
 
+    void chooseTimeZone() {
+        java.util.List<String> ids=new java.util.ArrayList<>(java.time.ZoneId.getAvailableZoneIds());
+        java.util.Collections.sort(ids); ids.add(0,"");
+        String current=a.draft.isNull("timeZone")?"":a.draft.optString("timeZone",""); int selected=0;
+        String[] labels=new String[ids.size()];
+        for(int i=0;i<ids.size();i++) {
+            labels[i]=ids.get(i).isEmpty()?"Device time zone (follows travel)":ids.get(i);
+            if(ids.get(i).equals(current)) selected=i;
+        }
+        new AlertDialog.Builder(a).setTitle("Alarm time zone").setSingleChoiceItems(labels,selected,(dialog,which)->{
+            try { a.draft.put("timeZone",ids.get(which).isEmpty()?JSONObject.NULL:ids.get(which)); }
+            catch(Exception e) { a.failure("Could not change time zone",e); }
+            refreshEditorValues(); dialog.dismiss();
+        }).setNegativeButton("Cancel",null).show();
+    }
+
     void toggleDay(int day) {
         JSONArray previous = a.draft.optJSONArray("days"), next = new JSONArray();
         boolean remove = a.containsDay(previous, day);
@@ -262,7 +283,7 @@ final class PhoneAlarmEditorController {
     }
 
     void chooseDate() {
-        Calendar initial = Calendar.getInstance();
+        Calendar initial = Calendar.getInstance(java.util.TimeZone.getTimeZone(AlarmTimes.zone(a.draft)));
         try { if (!a.draft.isNull("date")) initial.setTime(a.isoFormat().parse(a.draft.optString("date"))); }
         catch (Exception ignored) { }
         DatePickerDialog picker = new DatePickerDialog(a, (view, year, month, day) -> {
@@ -272,7 +293,7 @@ final class PhoneAlarmEditorController {
             catch (Exception ignored) { }
             refreshEditorValues();
         }, initial.get(Calendar.YEAR), initial.get(Calendar.MONTH), initial.get(Calendar.DAY_OF_MONTH));
-        Calendar today = Calendar.getInstance();
+        Calendar today = Calendar.getInstance(java.util.TimeZone.getTimeZone(AlarmTimes.zone(a.draft)));
         today.set(Calendar.HOUR_OF_DAY, 0); today.set(Calendar.MINUTE, 0); today.set(Calendar.SECOND, 0); today.set(Calendar.MILLISECOND, 0);
         picker.getDatePicker().setMinDate(today.getTimeInMillis());
         picker.setButton(AlertDialog.BUTTON_NEUTRAL, "Clear date", (d, which) -> {
@@ -373,11 +394,9 @@ final class PhoneAlarmEditorController {
             }
         } else if (!alarm.isNull("date") && !alarm.optString("date", "").isEmpty()) {
             try {
-                Calendar when = Calendar.getInstance();
-                when.setTime(a.isoFormat().parse(alarm.getString("date")));
-                when.set(Calendar.HOUR_OF_DAY, alarm.optInt("hour")); when.set(Calendar.MINUTE, alarm.optInt("minute"));
-                when.set(Calendar.SECOND, 0); when.set(Calendar.MILLISECOND, 0);
-                if (when.getTimeInMillis() <= System.currentTimeMillis()) {
+                long when=AlarmTimes.next(alarm.getInt("hour"),alarm.getInt("minute"),alarm.getString("date"),
+                        java.util.Collections.emptySet(),System.currentTimeMillis()-1,AlarmTimes.zone(alarm));
+                if (when <= System.currentTimeMillis()) {
                     a.notice("This date has passed", "Choose a future date or clear the date to use the next occurrence.");
                     return false;
                 }

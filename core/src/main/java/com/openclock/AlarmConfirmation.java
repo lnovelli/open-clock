@@ -10,7 +10,16 @@ final class AlarmConfirmation {
     private static final long MINUTE = 60_000L, DAY = 24 * 60 * MINUTE;
 
     static String message(org.json.JSONObject alarm, long now, ZoneId zone, Locale locale) {
-        return message(alarm.optLong("nextTriggerAt", 0), now, zone, locale, alarm.has("targetAt"));
+        long triggerAt=alarm.optLong("nextTriggerAt",0);
+        if(alarm.has("targetAt")) return message(triggerAt,now,zone,locale,true);
+        String timeZone=alarm.optString("timeZone","");
+        if(!timeZone.isEmpty()) {
+            if(triggerAt<=now) return null;
+            String date=DateTimeFormatter.ofPattern("HH:mm 'on' EEEE, MMMM d",locale)
+                .format(Instant.ofEpochMilli(triggerAt).atZone(AlarmTimes.zone(alarm)));
+            return "Alarm set for "+date+" ("+timeZone+")";
+        }
+        return message(triggerAt, now, zone, locale);
     }
 
     static String message(long triggerAt, long now, ZoneId zone, Locale locale, boolean fixed) {

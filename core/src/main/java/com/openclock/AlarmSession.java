@@ -42,7 +42,7 @@ final class AlarmSession {
                 a.remove("_phoneLocalSnooze"); a.remove("_phoneImportedSnooze"); a.remove("_phoneSnoozeCountUnknown");
             }
             if(a.getJSONArray("days").length()>0&&!a.has("_snoozeAt"))
-                a.put("_lastOccurrenceDate",a.optString("_scheduledDate",java.time.Instant.ofEpochMilli(a.optLong("_nextAt")).atZone(ZoneId.systemDefault()).toLocalDate().toString()));
+                a.put("_lastOccurrenceDate",a.optString("_scheduledDate",java.time.Instant.ofEpochMilli(a.optLong("_nextAt")).atZone(AlarmTimes.zone(a)).toLocalDate().toString()));
             String occurrence=a.optBoolean("_phoneFallback")?a.optString("_phoneOccurrenceId",""):token;
             a.remove("_phoneOccurrenceId");
             a.remove("_immediate"); a.remove("_token"); a.remove("_nextAt"); a.remove("_snoozeAt"); a.remove("_snoozeUsed"); a.remove("_phoneFirstAt"); a.remove("_phoneActiveExpiresAt");

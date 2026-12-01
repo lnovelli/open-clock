@@ -15,7 +15,7 @@ final class ExternalAlarmConfirmation {
     static boolean shouldConfirm(JSONObject before, JSONObject after) {
         if (after == null || !after.optBoolean("enabled")) return false;
         if (before == null || !before.optBoolean("enabled")) return true;
-        for (String key : new String[]{"hour", "minute", "date", "days"})
+        for (String key : new String[]{"hour", "minute", "date", "days", "timeZone"})
             if (!String.valueOf(before.opt(key)).equals(String.valueOf(after.opt(key)))) return true;
         return false;
     }
@@ -25,15 +25,13 @@ final class ExternalAlarmConfirmation {
         try {
             if (!shouldConfirm(before, saved)) return;
             Context app = context.getApplicationContext();
-            long triggerAt = saved.optLong("nextTriggerAt", 0);
-            boolean fixed = saved.has("targetAt");
             boolean schedulingError = !saved.isNull("schedulingError");
             new Handler(Looper.getMainLooper()).post(() -> {
                 try {
                     long now = System.currentTimeMillis();
                     String text = null;
                     if (!schedulingError && AlarmStore.accessProblem(app) == null)
-                        text = AlarmConfirmation.message(triggerAt, now, ZoneId.systemDefault(), Locale.getDefault(), fixed);
+                        text = AlarmConfirmation.message(saved, now, ZoneId.systemDefault(), Locale.getDefault());
                     if (text == null) text = "Alarm saved; next trigger unavailable. Check the alarm list.";
                     // Text toasts are supported from the background; custom views are not.
                     Toast.makeText(app, text, Toast.LENGTH_LONG).show();

@@ -100,8 +100,16 @@ final class AlarmV2 {
             if(expires<=issued||expires-issued>300_000||issued!=integer(request,"issuedAt",1)||expires!=integer(request,"expiresAt",1)
                 ||!operationId.equals(uuid(request,"operationId"))||!operationId.equals(response.getString("operationId"))||!response.getBoolean("ok"))
                 throw new IllegalStateException("Invalid operation binding");
-            if(CREATE_ABSOLUTE.equals(request.opt("op")))
-                validateAbsoluteReceipt(object(response,"alarm"),integer(request,"targetAt",1),uuid(request,"alarmUuid"));
+            if(CREATE_ABSOLUTE.equals(request.opt("op"))) {
+                long requested=integer(request,"targetAt",1);
+                try { validateAbsoluteReceipt(object(response,"alarm"),AlarmTimes.roundUpMinute(requested),uuid(request,"alarmUuid")); }
+                catch(IllegalStateException current) {
+                    // Receipts committed by the pre-minute-rounding release retain
+                    // their exact original target. Do not reinterpret or reject them.
+                    if(requested%60_000==0) throw current;
+                    validateAbsoluteReceipt(object(response,"alarm"),requested,uuid(request,"alarmUuid"));
+                }
+            }
         }
     }
     private static void validateAbsoluteReceipt(JSONObject alarm,long targetAt,String expectedUuid) throws Exception {
@@ -159,7 +167,7 @@ final class AlarmV2 {
         Mutation m=new Mutation(); m.request=new JSONObject(r.toString()); m.op=op;
         m.uuid=uuid(r,"alarmUuid"); m.operationId=uuid(r,"operationId"); m.create=create||absolute||immediate;
         if(absolute) {
-            m.targetAt=integer(r,"targetAt",1);
+            m.targetAt=AlarmTimes.roundUpMinute(integer(r,"targetAt",1));
             if(m.targetAt>AlarmTimes.MAX_TARGET_AT) throw fail("INVALID_ARGUMENT");
         }
         long admittedElapsed=android.os.SystemClock.elapsedRealtime();
@@ -198,7 +206,7 @@ final class AlarmV2 {
         if(update||delete) {
             old=select(state,new JSONObject().put("alarmUuid",m.uuid));
             if(old.getLong("_revision")!=integer(r,"expectedRevision",1)) throw fail("REVISION_CONFLICT");
-            if(update&&old.has("_targetAt")&&(patch.has("hour")||patch.has("minute")||patch.has("date")||patch.has("days")))
+            if(update&&old.has("_targetAt")&&(patch.has("hour")||patch.has("minute")||patch.has("date")||patch.has("days")||patch.has("timeZone")))
                 throw fail("INVALID_ARGUMENT");
             if(m.origin!=null&&old.has("_origin")&&!AlarmIdentity.key(m.origin).equals(AlarmIdentity.key(old.getJSONObject("_origin")))) throw fail("CONFLICT");
             m.id=old.getLong("id");

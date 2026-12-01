@@ -48,7 +48,7 @@ final class PhoneSyncMutation {
         try {
             if(input==null) throw new IllegalArgumentException();
             java.util.Iterator<String> keys=input.keys();
-            while(keys.hasNext()) if(!java.util.Arrays.asList("hour","minute","date","label","sound","vibrate").contains(keys.next())) throw new IllegalArgumentException();
+            while(keys.hasNext()) if(!java.util.Arrays.asList("hour","minute","date","timeZone","label","sound","vibrate").contains(keys.next())) throw new IllegalArgumentException();
             Object h=input.opt("hour"), m=input.opt("minute");
             if(!((h instanceof Integer)||(h instanceof Long))||!((m instanceof Integer)||(m instanceof Long))) throw new IllegalArgumentException();
             long hour=((Number)h).longValue(), minute=((Number)m).longValue();
@@ -63,6 +63,11 @@ final class PhoneSyncMutation {
                 label=input.getString("label"); if(label.length()>200||!label.equals(label.trim())) throw new IllegalArgumentException();
             }
             for(String key:new String[]{"sound","vibrate"}) if(input.has(key)&&!(input.get(key) instanceof Boolean)) throw new IllegalArgumentException();
+            Object timeZone=input.opt("timeZone");
+            if(timeZone!=JSONObject.NULL&&timeZone!=null) {
+                if(!(timeZone instanceof String)||((String)timeZone).length()>64) throw new IllegalArgumentException();
+                try { java.time.ZoneId.of((String)timeZone); } catch(Exception invalid) { throw new IllegalArgumentException(); }
+            }
             boolean sound=input.optBoolean("sound",false), vibrate=input.optBoolean("vibrate",true);
             String node,epoch,nonce=UUID.randomUUID().toString(); long issued=System.currentTimeMillis();
             synchronized(PhoneSync.class) {
@@ -72,6 +77,7 @@ final class PhoneSyncMutation {
                 node=PhoneSync.owner; epoch=PhoneSync.snapshot.getString("epoch"); id=UUID.randomUUID().toString();
                 JSONObject details=new JSONObject().put("hour",hour).put("minute",minute).put("label",label)
                     .put("sound",sound).put("vibrate",vibrate).put("date",date.isEmpty()?JSONObject.NULL:date);
+                if(timeZone instanceof String) details.put("timeZone",timeZone);
                 JSONObject record=new JSONObject().put("requestId",id).put("node",node).put("epoch",epoch)
                     .put("status","unknown").put("alarm",details);
                 if(!createPrefs(c).edit().putInt("schemaVersion",CACHE_SCHEMA).putString("request",record.toString()).commit()) throw new IllegalStateException();
@@ -80,6 +86,7 @@ final class PhoneSyncMutation {
             PhoneSync.broadcast(c);
             JSONObject payload=new JSONObject().put("hour",hour).put("minute",minute).put("date",date)
                 .put("label",label).put("sound",sound).put("vibrate",vibrate).put("nonce",nonce);
+            if(timeZone instanceof String) payload.put("timeZone",timeZone);
             sendCreate(c,id,node,epoch,CompanionProtocol.CREATE,issued,payload);
         } catch(Exception e) {
             synchronized(PhoneSync.class) {

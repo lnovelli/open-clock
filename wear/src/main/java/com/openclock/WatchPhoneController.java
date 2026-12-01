@@ -296,10 +296,11 @@ final class WatchPhoneController {
                 final String cachedDate = row != null && !row.has("targetAt") && row.opt("date") instanceof String ? row.optString("date") : "";
                 final int cachedHour = row == null ? -1 : row.optInt("hour", -1);
                 final int cachedMinute = row == null ? -1 : row.optInt("minute", -1);
+                final ZoneId cachedZone = row == null ? ZoneId.systemDefault() : AlarmTimes.zone(row);
                 PhoneSync.commandWithRevision(app, new JSONObject().put("op", "setEnabled").put("id", id).put("enabled", enabled),
                     (ok, safeMessage, revision) -> {
                         if (!ok && enabled && WatchDateChoice.appearsPast(cachedDate, cachedHour, cachedMinute,
-                                System.currentTimeMillis(), ZoneId.systemDefault())) op.finish(a -> {
+                                System.currentTimeMillis(), cachedZone)) op.finish(a -> {
                             a.phoneNotice = "Cached phone date " + cachedDate + " and time appear past on this watch. "
                                 + "The cache or phone clock/zone may differ; edit the date on the phone if needed. "
                                 + "Phone result unconfirmed; check the phone before retrying. It may already have changed.";

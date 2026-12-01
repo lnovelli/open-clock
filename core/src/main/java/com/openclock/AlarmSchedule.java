@@ -20,6 +20,7 @@ final class AlarmSchedule {
     /** Only the opted-in Binder create calls this typed entry point; no private fields are mutable by JSON patch. */
     static void saveAbsoluteAlarm(Context c,JSONObject options,long targetAt) throws Exception {
         synchronized(AlarmStore.class) {
+            targetAt=AlarmTimes.roundUpMinute(targetAt);
             if(targetAt<=0||targetAt>AlarmTimes.MAX_TARGET_AT||options.has("id")) throw new IllegalArgumentException("Invalid fixed instant");
             java.time.ZonedDateTime utc=AlarmTimes.utc(targetAt);
             JSONObject input=new JSONObject(options.toString()).put("hour",utc.getHour()).put("minute",utc.getMinute())
@@ -42,7 +43,7 @@ final class AlarmSchedule {
             // The minute fields are for display only: the exact generation is due now,
             // not at the next occurrence of that minute (which could be tomorrow).
             a.put("_immediate",true).put("_token",UUID.randomUUID().toString()).put("_nextAt",now+1000)
-                .put("_scheduledDate",java.time.Instant.ofEpochMilli(now).atZone(ZoneId.systemDefault()).toLocalDate().toString());
+                .put("_scheduledDate",java.time.Instant.ofEpochMilli(now).atZone(AlarmTimes.zone(a)).toLocalDate().toString());
             AlarmSchedule.install(c,a);
             try {
                 as.put(a); s.put("nextId",Math.addExact(id,1));
@@ -110,7 +111,7 @@ final class AlarmSchedule {
         JSONObject a=AlarmStoreCodec.canonical(input,old,id,s.getJSONArray("groups"));
         boolean changed=old==null;
         if(old!=null) {
-            for(String key:new String[]{"hour","minute","date","days"})
+            for(String key:new String[]{"hour","minute","date","days","timeZone"})
                 if(!String.valueOf(a.opt(key)).equals(String.valueOf(old.opt(key)))) {
                     if(old.has("_targetAt")) throw new IllegalArgumentException("This alarm has a fixed instant; its schedule cannot be edited");
                     changed=true;
@@ -285,7 +286,7 @@ final class AlarmSchedule {
         // A date-less one-shot acquires a concrete occurrence on its first save;
         // restoration must never silently turn a missed one-shot into a daily alarm.
         if(date==null&&a.getJSONArray("days").length()==0&&a.has("_occurrenceDate")) date=a.getString("_occurrenceDate");
-        ZoneId zone=ZoneId.systemDefault();
+        ZoneId zone=AlarmTimes.zone(a);
         long candidate=AlarmTimes.next(a.getInt("hour"),a.getInt("minute"),date,AlarmSchedule.days(a),now,zone);
         if(a.getJSONArray("days").length()>0&&a.has("_lastOccurrenceDate")) {
             java.time.LocalDate day=java.time.Instant.ofEpochMilli(candidate).atZone(zone).toLocalDate();
@@ -311,9 +312,9 @@ final class AlarmSchedule {
         long at=a.optLong("_snoozeAt",0); if(at<=0) at=AlarmSchedule.next(a,now);
         if(at<=now&&!a.has("_targetAt")) at=now+1000;
         if(a.isNull("date")&&a.getJSONArray("days").length()==0&&!a.has("_occurrenceDate"))
-            a.put("_occurrenceDate",java.time.Instant.ofEpochMilli(at).atZone(ZoneId.systemDefault()).toLocalDate().toString());
+            a.put("_occurrenceDate",java.time.Instant.ofEpochMilli(at).atZone(AlarmTimes.zone(a)).toLocalDate().toString());
         a.put("_token",UUID.randomUUID().toString()).put("_nextAt",at);
-        if(!a.has("_snoozeAt")) a.put("_scheduledDate",java.time.Instant.ofEpochMilli(at).atZone(ZoneId.systemDefault()).toLocalDate().toString());
+        if(!a.has("_snoozeAt")) a.put("_scheduledDate",java.time.Instant.ofEpochMilli(at).atZone(AlarmTimes.zone(a)).toLocalDate().toString());
         a.remove("_error");
         if(stagePhone) AlarmPhoneFallback.stagePhoneTrigger(c,a);
         AlarmSchedule.install(c,a);
@@ -344,6 +345,9 @@ final class AlarmSchedule {
     }
     /** Permission/time/zone reconciliation: persist errors instead of claiming enabled means scheduled. */
     static void rescheduleAll(Context c) {
+        AlarmSchedule.rescheduleAll(c,false);
+    }
+    static void rescheduleAll(Context c,boolean zoneChanged) {
         synchronized(AlarmStore.class) {
             try {
                 AlarmPhoneFallback.cleanupPhoneStaged(c);
@@ -354,7 +358,7 @@ final class AlarmSchedule {
                 for(int i=0;i<as.length();i++) {
                     JSONObject old=as.getJSONObject(i), a=new JSONObject(old.toString());
                     if(a.optBoolean("_phoneFallback")&&a.has("_error")&&!a.has("_token")&&s.has("_phoneDesired")) continue;
-                    boolean installed=false, keepGeneration=false;
+                    boolean installed=false, keepGeneration=false, floatingReplacement=false;
                     try {
                         // A missed imported recurring session must not poison the next
                         // weekly generation with its expired phone-session deadline.
@@ -363,6 +367,12 @@ final class AlarmSchedule {
                             a.remove("_phoneActiveExpiresAt"); a.remove("_phoneFirstAt"); a.remove("_phoneOccurrenceId");
                         }
                         JSONObject active=a.optJSONObject("_active");
+                        if(zoneChanged&&a.isNull("timeZone")&&!a.has("_targetAt")
+                                &&a.isNull("date")&&active==null&&!a.has("_snoozeAt")
+                                &&a.getJSONArray("days").length()==0&&a.optLong("_nextAt",0)>now) {
+                            a.remove("_occurrenceDate");
+                            floatingReplacement=true;
+                        }
                         if(active!=null&&!AlarmSession.validSession(c,active,now)) {
                             a.remove("_active");
                             if(a.getJSONArray("days").length()==0||a.optBoolean("_phoneRetired")) a.put("enabled",false);
@@ -380,7 +390,7 @@ final class AlarmSchedule {
                                     &&a.optLong("_phoneFirstAt",0)>0&&a.optLong("_phoneFirstAt")>now-AlarmStore.RING_TIMEOUT) {
                                 long first=a.getLong("_phoneFirstAt");
                                 a.put("_token",UUID.randomUUID().toString()).put("_nextAt",first)
-                                    .put("_scheduledDate",java.time.Instant.ofEpochMilli(first).atZone(ZoneId.systemDefault()).toLocalDate().toString());
+                                    .put("_scheduledDate",java.time.Instant.ofEpochMilli(first).atZone(AlarmTimes.zone(a)).toLocalDate().toString());
                                 AlarmSchedule.install(c,a); installed=true; a.remove("_error"); a.remove("_retryAt");
                             } else {
                                 if(a.optBoolean("_phoneFallback")&&a.getJSONArray("days").length()==0
@@ -402,6 +412,13 @@ final class AlarmSchedule {
                             }
                         }
                     } catch(Exception e) {
+                        if(floatingReplacement) {
+                            // The committed occurrence date/generation remains the
+                            // authority until a new-zone registration succeeds.
+                            old.put("_error",AlarmSchedule.message(e)).put("_retryAt",now+AlarmStore.RETRY_DELAY);
+                            as.put(i,old); AlarmStoreRepository.commit(c,s);
+                            AlarmNotifications.warning(c,AlarmSchedule.message(e)); continue;
+                        }
                         if(!(e instanceof SecurityException)&&!(e instanceof IllegalArgumentException)) {
                             // Quota/OS scheduling failure: retain the original valid generation.
                             old.put("_error",AlarmSchedule.message(e));

@@ -221,7 +221,7 @@ final class AlarmPhoneFallback {
                         break;
                     }
                     if(oneShot&&suppressPending&&activeToken.isEmpty()) continue;
-                    String signature=src.getInt("hour")+":"+src.getInt("minute")+":"+src.optString("date")+":"+src.getJSONArray("days").toString();
+                    String signature=src.getInt("hour")+":"+src.getInt("minute")+":"+src.optString("date")+":"+src.getJSONArray("days").toString()+":"+src.optString("timeZone");
                     if(oneShot) signature+=":"+target;
                     if(old!=null&&!old.has("_active")&&old.optBoolean("_phoneImportedSnooze")
                             &&old.has("_token")&&snooze>0&&snooze==old.optLong("_snoozeAt")
@@ -230,7 +230,14 @@ final class AlarmPhoneFallback {
                         for(String k:new String[]{"label","sound","vibrate","vibrationPattern","snoozeEnabled","snoozeMinutes","snoozeCount"}) old.put(k,src.get(k));
                         continue;
                     }
-                    if(old!=null&&AlarmPhoneFallback.protectPhoneOccurrence(old,now)) {
+                    // A newer phone snapshot that changed the schedule and no longer
+                    // reports a snooze authoritatively retires the old watch copy.
+                    // Do not let either imported or locally created fallback snoozes
+                    // keep the obsolete snoozedUntil value alive in the UI.
+                    boolean editedSnoozeAway=old!=null&&snooze==0
+                            &&!signature.equals(old.optString("_phoneSignature"))
+                            &&old.has("_snoozeAt")&&old.optLong("_snoozeAt",0)>now;
+                    if(old!=null&&!editedSnoozeAway&&AlarmPhoneFallback.protectPhoneOccurrence(old,now)) {
                         // The protected local occurrence represents this live phone
                         // occurrence too. Tombstone its token before a deferred retry,
                         // or dismissal would immediately replay the same occurrence.
@@ -294,7 +301,7 @@ final class AlarmPhoneFallback {
                     try {
                         if(oneShot&&a.isNull("date")) {
                             if(target<=0) throw new IllegalArgumentException("Phone one-shot has no known occurrence time");
-                            a.put("_occurrenceDate",java.time.Instant.ofEpochMilli(target).atZone(ZoneId.systemDefault()).toLocalDate().toString());
+                            a.put("_occurrenceDate",java.time.Instant.ofEpochMilli(target).atZone(AlarmTimes.zone(a)).toLocalDate().toString());
                         }
                         AlarmSchedule.requireAccess(c);
                         // Bound old plus staged new generations, not just the final rows.
@@ -320,7 +327,7 @@ final class AlarmPhoneFallback {
                         if(!countKnown&&!a.has("_snoozeUsed")&&(snooze>0||!activeToken.isEmpty())) a.put("_phoneSnoozeCountUnknown",true);
                         if(target>0&&(target>now||now-target<AlarmStore.RING_TIMEOUT)) {
                             a.put("_token",UUID.randomUUID().toString()).put("_nextAt",target)
-                                .put("_scheduledDate",java.time.Instant.ofEpochMilli(target).atZone(ZoneId.systemDefault()).toLocalDate().toString());
+                                .put("_scheduledDate",java.time.Instant.ofEpochMilli(target).atZone(AlarmTimes.zone(a)).toLocalDate().toString());
                             AlarmPhoneFallback.stagePhoneTrigger(c,a);
                             AlarmSchedule.install(c,a);
                         } else if(oneShot) throw new IllegalArgumentException("Phone one-shot occurrence is unknown or expired");
@@ -449,7 +456,7 @@ final class AlarmPhoneFallback {
         long target=(pending||refire!=null)?snoozeAt:src.optLong("_sourceNext",0);
         boolean oneShot=src.getJSONArray("days").length()==0;
         if(dismissed&&src.getBoolean("enabled")&&oneShot&&target<=0) return null;
-        String signature=src.getInt("hour")+":"+src.getInt("minute")+":"+src.optString("date")+":"+src.getJSONArray("days").toString();
+        String signature=src.getInt("hour")+":"+src.getInt("minute")+":"+src.optString("date")+":"+src.getJSONArray("days").toString()+":"+src.optString("timeZone");
         if(oneShot) signature+=":"+target;
         a.put("id",old.getLong("id")).put("_phoneFallback",true).put("_phoneNode",node).put("_phoneEpoch",epoch)
             .put("_phoneId",phoneId).put("_phoneSignature",signature).put("_phoneFirstAt",target)
@@ -482,7 +489,7 @@ final class AlarmPhoneFallback {
             try {
                 if(target>0&&(target>now||now-target<AlarmStore.RING_TIMEOUT)) {
                     if(oneShot&&a.isNull("date")&&!a.has("_occurrenceDate"))
-                        a.put("_occurrenceDate",java.time.Instant.ofEpochMilli(target).atZone(ZoneId.systemDefault()).toLocalDate().toString());
+                        a.put("_occurrenceDate",java.time.Instant.ofEpochMilli(target).atZone(AlarmTimes.zone(a)).toLocalDate().toString());
                     a.put("_token",UUID.randomUUID().toString()).put("_nextAt",target);
                     AlarmPhoneFallback.stagePhoneTrigger(c,a); AlarmSchedule.install(c,a);
                 } else if(oneShot) throw new IllegalArgumentException("Phone one-shot occurrence is unknown or expired");

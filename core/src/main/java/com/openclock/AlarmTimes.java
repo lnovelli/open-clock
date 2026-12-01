@@ -4,22 +4,34 @@ import java.time.*;
 import java.time.format.DateTimeFormatter;
 import java.time.format.ResolverStyle;
 import java.util.*;
+import org.json.JSONObject;
 
-/** Wall-clock schedules follow the current device zone, not the zone at creation.
+/** Wall-clock schedules follow the current device zone unless the row pins an IANA time zone.
  * DST gaps: reject explicit dates, skip that day for rolling/weekly schedules.
  * DST overlap: first occurrence still in the future (either offset).
  */
 final class AlarmTimes {
     static final long MAX_TARGET_AT = Instant.parse("9999-12-31T23:59:59.999Z").toEpochMilli();
     private static final DateTimeFormatter UTC_TIME = DateTimeFormatter.ofPattern("HH:mm:ss", Locale.ROOT);
-    private static final DateTimeFormatter UTC_PRECISE_TIME = DateTimeFormatter.ofPattern("HH:mm:ss.SSS", Locale.ROOT);
+    private static final DateTimeFormatter UTC_MINUTE = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT);
 
     static ZonedDateTime utc(long at) {
         return Instant.ofEpochMilli(at).atZone(ZoneOffset.UTC);
     }
 
     static String fixedTime(long at) {
-        return (at % 1000 == 0 ? UTC_TIME : UTC_PRECISE_TIME).format(utc(at));
+        return (at % 60_000 == 0 ? UTC_MINUTE : UTC_TIME).format(utc(at));
+    }
+
+    static long roundUpMinute(long at) {
+        if (at <= 0) return at;
+        long remainder=Math.floorMod(at,60_000L);
+        return remainder==0?at:Math.addExact(at,60_000L-remainder);
+    }
+
+    static ZoneId zone(JSONObject alarm) {
+        Object value=alarm.opt("timeZone");
+        return value instanceof String && !((String)value).isEmpty() ? ZoneId.of((String)value) : ZoneId.systemDefault();
     }
 
     static String fixedDisplay(long at) {

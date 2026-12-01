@@ -125,6 +125,14 @@ final class AlarmStoreCodec {
         String pattern=AlarmStoreCodec.text(x,"vibrationPattern","basic",16);
         if(!Arrays.asList("basic","pulse","heartbeat").contains(pattern)) throw new IllegalArgumentException("Unknown vibrationPattern");
         a.put("vibrationPattern",pattern);
+        Object zoneValue=x.opt("timeZone"); String timeZone=null;
+        if(zoneValue!=null && zoneValue!=JSONObject.NULL) {
+            if(!(zoneValue instanceof String)) throw new IllegalArgumentException("timeZone must be text or null");
+            timeZone=((String)zoneValue).trim();
+            if(timeZone.length()>64) throw new IllegalArgumentException("timeZone is too long");
+            try { java.time.ZoneId.of(timeZone); } catch(Exception failure) { throw new IllegalArgumentException("Unknown time zone"); }
+        }
+        a.put("timeZone",timeZone==null?JSONObject.NULL:timeZone);
         // Never accept private input, but preserve EVERY persisted runtime field on edits.
         if(old!=null) { Iterator<String> runtime=old.keys(); while(runtime.hasNext()) {
             String key=runtime.next(); if(key.startsWith("_")) a.put(key,old.get(key));
@@ -154,7 +162,7 @@ final class AlarmStoreCodec {
     }
     /** Strict public-field allowlist; never accept runtime fields from a peer. */
     static void validateWearPatch(JSONObject patch) throws Exception {
-        if(patch==null||patch.length()==0||patch.length()>13) throw new IllegalArgumentException("Empty or invalid patch");
+        if(patch==null||patch.length()==0||patch.length()>14) throw new IllegalArgumentException("Empty or invalid patch");
         Iterator<String> keys=patch.keys();
         while(keys.hasNext()) {
             String k=keys.next(); Object v=patch.get(k);
@@ -177,6 +185,11 @@ final class AlarmStoreCodec {
                     } break;
                 case "date":
                     if(v!=JSONObject.NULL) { if(!(v instanceof String)) throw new IllegalArgumentException("Invalid date"); AlarmTimes.parseDate((String)v); } break;
+                case "timeZone":
+                    if(v!=JSONObject.NULL) {
+                        if(!(v instanceof String)||((String)v).length()>64||((String)v).trim().isEmpty()) throw new IllegalArgumentException("Invalid time zone");
+                        try { java.time.ZoneId.of((String)v); } catch(Exception failure) { throw new IllegalArgumentException("Unknown time zone"); }
+                    } break;
                 case "vibrationPattern":
                     if(!(v instanceof String)||!Arrays.asList("basic","pulse","heartbeat").contains(v)) throw new IllegalArgumentException("Invalid pattern"); break;
                 case "days":

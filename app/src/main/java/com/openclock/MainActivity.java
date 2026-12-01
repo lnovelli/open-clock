@@ -74,7 +74,7 @@ public class MainActivity extends Activity {
     NumberPicker hourPicker, minutePicker;
     EditText labelInput;
     Switch soundSwitch, vibrationSwitch, snoozeSwitch;
-    TextView dateValue, repeatNote, groupValue, snoozeValue, countValue, vibrationValue;
+    TextView dateValue, timeZoneValue, repeatNote, groupValue, snoozeValue, countValue, vibrationValue;
     final TextView[] dayChips = new TextView[7];
     final Set<Long> collapsed = new HashSet<>();
     long groupEditorId = -1;
@@ -528,6 +528,7 @@ public class MainActivity extends Activity {
                 .put(alarm.optBoolean("vibrate", true)).put(alarm.optString("vibrationPattern", "basic"))
                 .put(alarm.optBoolean("snoozeEnabled", true)).put(alarm.optInt("snoozeMinutes", 5))
                 .put(alarm.optInt("snoozeCount", 3))
+                .put(alarm.isNull("timeZone") ? JSONObject.NULL : alarm.optString("timeZone"))
                 .put(alarm.isNull("groupId") ? JSONObject.NULL : alarm.optLong("groupId"))
                 .toString();
     }
@@ -545,27 +546,31 @@ public class MainActivity extends Activity {
     }
     String scheduleText(JSONObject alarm) {
         if (alarm.has("targetAt")) return "Fixed instant · " + AlarmTimes.utc(alarm.optLong("targetAt")).toLocalDate() + " UTC";
+        String zone=alarm.isNull("timeZone")?"":alarm.optString("timeZone","");
+        String zoneSuffix=zone.isEmpty()?"":" · "+zone;
         JSONArray days = alarm.optJSONArray("days");
         if (days != null && days.length() > 0) {
-            if (days.length() == 7) return "Every day";
-            if (days.length() == 5 && !containsDay(days, 1) && !containsDay(days, 7)) return "Weekdays · Mon–Fri";
-            if (days.length() == 2 && containsDay(days, 1) && containsDay(days, 7)) return "Weekends · Sat, Sun";
+            if (days.length() == 7) return "Every day"+zoneSuffix;
+            if (days.length() == 5 && !containsDay(days, 1) && !containsDay(days, 7)) return "Weekdays · Mon–Fri"+zoneSuffix;
+            if (days.length() == 2 && containsDay(days, 1) && containsDay(days, 7)) return "Weekends · Sat, Sun"+zoneSuffix;
             StringBuilder result = new StringBuilder();
             String[] names = new DateFormatSymbols().getShortWeekdays();
             for (int i = 1; i <= 7; i++) if (containsDay(days, i)) { if (result.length() > 0) result.append(", "); result.append(names[i]); }
-            return result.toString();
+            return result.toString()+zoneSuffix;
         }
         Calendar when = Calendar.getInstance();
         if (!alarm.isNull("date") && !alarm.optString("date", "").isEmpty()) {
             try { when.setTime(isoFormat().parse(alarm.optString("date"))); }
             catch (Exception e) { return "Choose a valid date"; }
-            when.set(Calendar.HOUR_OF_DAY, alarm.optInt("hour")); when.set(Calendar.MINUTE, alarm.optInt("minute")); when.set(Calendar.SECOND, 0); when.set(Calendar.MILLISECOND, 0);
-            return (when.getTimeInMillis() <= System.currentTimeMillis() ? "Date passed · " : "Once · ") + new SimpleDateFormat("EEE, d MMM", Locale.getDefault()).format(when.getTime());
+            long trigger=alarm.optLong("nextTriggerAt",0);
+            return (trigger>0?"Once · ":"Date pending · ")+alarm.optString("date")+zoneSuffix;
         }
-        when.set(Calendar.HOUR_OF_DAY, alarm.optInt("hour")); when.set(Calendar.MINUTE, alarm.optInt("minute")); when.set(Calendar.SECOND, 0); when.set(Calendar.MILLISECOND, 0);
-        boolean tomorrow = when.getTimeInMillis() <= System.currentTimeMillis();
-        if (tomorrow) when.add(Calendar.DAY_OF_YEAR, 1);
-        return (tomorrow ? "Tomorrow" : "Today") + " · " + new SimpleDateFormat("EEE, d MMM", Locale.getDefault()).format(when.getTime());
+        long trigger=alarm.optLong("nextTriggerAt",0);
+        if(trigger<=0) return "Once · schedule pending"+zoneSuffix;
+        java.time.ZonedDateTime occurrence=java.time.Instant.ofEpochMilli(trigger).atZone(AlarmTimes.zone(alarm));
+        java.time.LocalDate today=java.time.ZonedDateTime.now(AlarmTimes.zone(alarm)).toLocalDate();
+        String relative=occurrence.toLocalDate().equals(today)?"Today":occurrence.toLocalDate().equals(today.plusDays(1))?"Tomorrow":"Once";
+        return relative+" · "+java.time.format.DateTimeFormatter.ofPattern("EEE, d MMM",Locale.getDefault()).format(occurrence)+zoneSuffix;
     }
     void hideKeyboard() { View focused = getCurrentFocus(); if (focused != null) ((InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(focused.getWindowToken(), 0); }
     void notice(String title, String message) { new AlertDialog.Builder(this).setTitle(title).setMessage(message).setPositiveButton("OK", null).show(); }

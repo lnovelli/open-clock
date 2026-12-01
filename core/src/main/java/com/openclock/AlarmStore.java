@@ -72,6 +72,7 @@ public final class AlarmStore {
     public static String accessProblem(Context c) { return AlarmSchedule.accessProblem(c); }
     static Intent triggerIntent(Context c,JSONObject a) { return AlarmSchedule.triggerIntent(c, a); }
     public static synchronized void rescheduleAll(Context c) { AlarmSchedule.rescheduleAll(c); }
+    public static synchronized void rescheduleAll(Context c,boolean zoneChanged) { AlarmSchedule.rescheduleAll(c,zoneChanged); }
     static String message(Exception e) { return AlarmSchedule.message(e); }
     static synchronized boolean fire(Context c,long id,String token) throws Exception { return AlarmSession.fire(c, id, token); }
     static synchronized JSONArray active(Context c) { return AlarmSession.active(c); }
