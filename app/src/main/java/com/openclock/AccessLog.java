@@ -13,6 +13,8 @@ import java.nio.charset.StandardCharsets;
 final class AccessLog {
     private static final Object LOCK = new Object();
     private static final int LIMIT = 100;
+    private static final int SCHEMA_VERSION = 3;
+    private static final String FILE = "access-log.json";
     private static boolean unavailable;
     static final String REQUEST = "request";
 
@@ -38,7 +40,7 @@ final class AccessLog {
         UserManager users=app.getSystemService(UserManager.class);
         if (users==null || !users.isUserUnlocked() || app.isDeviceProtectedStorage())
             throw new IllegalStateException();
-        return new AtomicFile(new File(app.getNoBackupFilesDir(),"access-log-v1.json"));
+        return new AtomicFile(new File(app.getNoBackupFilesDir(),FILE));
     }
     private static JSONArray loadLocked(Context c) throws Exception {
         AtomicFile f=file(c);
@@ -47,7 +49,7 @@ final class AccessLog {
         if (bytes.length>100_000) throw new IllegalStateException();
         JSONObject root=new JSONObject(new String(bytes,StandardCharsets.UTF_8));
         JSONArray events=root.getJSONArray("events");
-        if (root.getInt("version")!=1 || events.length()>LIMIT) throw new IllegalStateException();
+        if (root.getInt("version")!=SCHEMA_VERSION || events.length()>LIMIT) throw new IllegalStateException();
         for (int i=0;i<events.length();i++) {
             JSONObject event=events.getJSONObject(i);
             String pkg=event.getString("package"), op=event.getString("operation"), outcome=event.getString("outcome");
@@ -65,7 +67,7 @@ final class AccessLog {
                 for (int i=Math.max(0,old.length()-(LIMIT-1));i<old.length();i++) events.put(old.getJSONObject(i));
                 events.put(new JSONObject().put("package",pkg==null?"":pkg).put("time",System.currentTimeMillis())
                         .put("operation",operation(op)).put("outcome",validOutcome(outcome)?outcome:"unavailable"));
-                byte[] bytes=new JSONObject().put("version",1).put("events",events).toString().getBytes(StandardCharsets.UTF_8);
+                byte[] bytes=new JSONObject().put("version",SCHEMA_VERSION).put("events",events).toString().getBytes(StandardCharsets.UTF_8);
                 AtomicFile f=file(c); FileOutputStream out=null;
                 try {
                     out=f.startWrite(); out.write(bytes); out.flush(); out.getFD().sync(); f.finishWrite(out); out=null;

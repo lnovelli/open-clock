@@ -11,6 +11,7 @@ import android.os.Looper;
 public final class WatchApplication extends Application implements Application.ActivityLifecycleCallbacks {
     @Override public void onCreate() {
         super.onCreate();
+        AlarmRole.install(WatchAlarmRole.INSTANCE);
         registerActivityLifecycleCallbacks(this);
         // Preserve the shared application's post-launch boundary: a FIRE receiver
         // must first consume its original persisted generation. Never reschedule

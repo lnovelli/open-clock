@@ -10,11 +10,15 @@ final class WearSync {
     private static final java.util.concurrent.ExecutorService fallback = java.util.concurrent.Executors.newSingleThreadExecutor();
     // A persisted recovery job must exist before a dismissal can enter the journal.
     // Failure is advisory: never prevent a local alarm from being stopped.
-    static boolean suppressWatchOutput(org.json.JSONObject alarm) { return WatchAction.suppressLocal(alarm); }
-    static boolean hideWatchDismissal(org.json.JSONObject alarm) { return WatchAction.dismissedLocal(alarm); }
+    static boolean suppressWatchOutput(Context c, org.json.JSONObject alarm) {
+        return WatchPresentationCoordinator.suppressedLocal(c, alarm);
+    }
+    static boolean hideWatchDismissal(Context c, org.json.JSONObject alarm) {
+        return WatchPresentationCoordinator.dismissedLocal(c, alarm);
+    }
     static boolean asyncWatchDismissal() { return true; }
     static boolean routeWatchDismissal(Context c,long id,String token,Runnable done) {
-        return WatchAction.begin(c,false,id,token,false,(ok,message)->done.run());
+        return WatchDismissalCoordinator.beginLocal(c,id,token,null,done);
     }
     static void recoverSnoozes(Context c) { main.post(()->WatchSnooze.recover(c)); }
     static boolean routeSnooze(Context c,long id,String token,Integer minutes) {

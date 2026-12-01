@@ -102,7 +102,8 @@ final class WatchUiData {
     // Reconciliation writes these preferences while holding AlarmStore.class.
     private static String fallbackProblem(Context c, String journalProblem) {
         if (journalProblem != null) return journalProblem;
-        SharedPreferences status = c.createDeviceProtectedStorageContext().getSharedPreferences("phone-fallback-status-v1", Context.MODE_PRIVATE);
+        SharedPreferences status = c.createDeviceProtectedStorageContext().getSharedPreferences("phone-fallback-status", Context.MODE_PRIVATE);
+        if(status.getInt("schemaVersion",0)!=3) return "No phone snapshot scheduled on watch yet";
         String saved = status.getString("problem", "");
         if (!saved.isEmpty() && !status.getBoolean("journalProblem", false)) return saved;
         if (!status.getBoolean("initialized", false)) return "No phone snapshot scheduled on watch yet";

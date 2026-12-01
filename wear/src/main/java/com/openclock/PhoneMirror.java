@@ -22,25 +22,27 @@ import java.util.UUID;
 public final class PhoneMirror {
     static final String CHANNEL = "phone_mirror_v1";
     static final int SERVICE_ID = 31901, ALERT_ID = 31902;
-    private static final String PREFS = "phone-mirror-private-v1", KEY = "tokens";
+    private static final String PREFS = "phone-mirror", KEY = "tokens";
+    private static final int CACHE_SCHEMA=3;
     private static final long MAX_SESSION = 10 * 60_000L, RETAIN = 24 * 60 * 60_000L;
     private static final int MAX_TOKENS = 4096;
     private static final Object LOCK = new Object();
     private static final java.util.Map<String, Long> elapsedDeadlines = new java.util.HashMap<>();
-    private static final Set<String> suppressedInProcess = new HashSet<>();
 
     private static SharedPreferences prefs(Context c) {
         return c.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
     }
     private static JSONArray records(Context c) throws Exception {
-        String s = prefs(c).getString(KEY, "[]");
+        SharedPreferences p=prefs(c);
+        String s = p.getString(KEY, "[]");
+        if(p.contains(KEY)&&p.getInt("schemaVersion",0)!=CACHE_SCHEMA) throw new IllegalStateException("Incompatible mirror state");
         if (s.length() > 2_000_000) throw new IllegalStateException("Mirror state too large");
         JSONArray a = new JSONArray(s);
         if (a.length() > MAX_TOKENS) throw new IllegalStateException("Mirror state too large");
         return a;
     }
     private static boolean save(Context c, JSONArray records) {
-        return prefs(c).edit().putString(KEY, records.toString()).commit();
+        return prefs(c).edit().putInt("schemaVersion",CACHE_SCHEMA).putString(KEY, records.toString()).commit();
     }
     private static JSONObject record(JSONArray records, String token) {
         for (int i = 0; i < records.length(); i++) {
@@ -64,6 +66,7 @@ public final class PhoneMirror {
             JSONObject a = active.getJSONObject(i);
             long id = integer(a, "id"), started = integer(a, "startedAt"), end = integer(a, "expiresAt");
             long hour = integer(a, "hour"), minute = integer(a, "minute");
+            long snoozeUsed=integer(a,"snoozeUsed"), snoozeMinutes=integer(a,"snoozeMinutes"), snoozeCount=integer(a,"snoozeCount");
             Object tokenObject = a.get("token");
             if (!(tokenObject instanceof String)) throw new IllegalArgumentException();
             String token = (String) tokenObject;
@@ -72,7 +75,9 @@ public final class PhoneMirror {
                     || hour < 0 || hour > 23 || minute < 0 || minute > 59
                     || !(a.get("label") instanceof String) || a.getString("label").length() > 200
                     || !(a.get("sound") instanceof Boolean) || !(a.get("vibrate") instanceof Boolean)
-                    || !(a.get("canSnooze") instanceof Boolean)) throw new IllegalArgumentException();
+                    || !(a.get("snoozeEnabled") instanceof Boolean) || !(a.get("canSnooze") instanceof Boolean)
+                    || snoozeUsed<0 || snoozeMinutes<1 || snoozeMinutes>1440 || snoozeCount<0 || snoozeCount>1000)
+                throw new IllegalArgumentException();
             result.add(new JSONObject(a.toString()));
         }
         return result;
@@ -130,14 +135,13 @@ public final class PhoneMirror {
                     if (r.optBoolean("closed") || r.optLong("expiresAt") <= now) cancel(c, r);
                 }
                 List<JSONObject> live = liveLocked(c, current, next);
+                List<JSONObject> presentable = WatchPresentationCoordinator.presentableMirrors(c, live);
                 if (notificationsAllowed(c)) {
                     List<JSONObject> unposted = new ArrayList<>();
                     for (JSONObject a : live) {
                         JSONObject r = record(next, a.getString("token"));
-                        if (WatchAction.dismissedMirror(a)
-                                || WatchAction.dismissedPhoneIdentity(WatchAction.identityHint(c, a, true))
-                                || PhoneSync.hasActiveFallback(c, a.optLong("id"), a.optString("token"))) {
-                            // The independent fallback already provides controls and alerting.
+                        if (!WatchPresentationCoordinator.shouldPresentMirror(c, a)) {
+                            // The exact fallback or an admitted action owns presentation.
                             cancel(c, a);
                             continue;
                         }
@@ -154,7 +158,7 @@ public final class PhoneMirror {
                         }
                     }
                 }
-                if (!live.isEmpty() && notificationsAllowed(c)) start(c);
+                if (!presentable.isEmpty() && notificationsAllowed(c)) start(c);
                 else c.stopService(new Intent(c, PhoneMirrorService.class));
                 c.sendBroadcast(new Intent("com.openclock.PHONE_MIRROR_CHANGED").setPackage(c.getPackageName()));
                 return true;
@@ -177,8 +181,8 @@ public final class PhoneMirror {
         for (JSONObject a : validate(snapshot)) {
             JSONObject r = record(saved, a.getString("token"));
             if (r == null || r.optBoolean("closed") || dismissed.contains(identity(a)) ||
-                    consumed.contains(a.optLong("id") + ":" + a.optString("occurrenceId", "")) || suppressedInProcess.contains(identity(a))
-                    || r.optLong("id") != a.getLong("id")) continue;
+                    consumed.contains(a.optLong("id") + ":" + a.optString("occurrenceId", "")) ||
+                    WatchPresentationCoordinator.dismissedMirror(a) || r.optLong("id") != a.getLong("id")) continue;
             long end = Math.min(r.getLong("expiresAt"), a.getLong("expiresAt"));
             a.put("expiresAt", end);
             if (remaining(c, a) > 0) live.add(a);
@@ -207,11 +211,8 @@ public final class PhoneMirror {
     private static JSONObject silenceLocked(Context c, JSONObject identity) throws Exception {
         long id=identity.getLong("id"); String token=identity.getString("token");
         JSONArray state = records(c);
-        boolean found=false;
-        for (JSONObject a : liveLocked(c, PhoneSync.cached(c), state)) {
-            if (a.optLong("id") == id && token.equals(a.optString("token"))) { found=true; break; }
-        }
-        if (!found) return null;
+        JSONObject record = record(state, token);
+        if (record == null || record.optLong("id") != id || record.optBoolean("closed")) return null;
         JSONObject result;
         try { result=AlarmStore.dismissMirror(c, identity); }
         catch (Exception failure) {
@@ -220,7 +221,9 @@ public final class PhoneMirror {
         }
         // Suppress even on storage failure. A successful
         // store commit is the authoritative tombstone if this second save fails.
-        suppressedInProcess.add(id + ":" + token);
+        WatchPresentationKey presentation = WatchPresentationKey.mirror(id, token);
+        PhoneOccurrenceKey phone = PhoneOccurrenceKey.fromMirror(identity);
+        WatchPresentationCoordinator.suppress(presentation, phone, RETAIN);
         JSONObject r = record(state, token);
         r.put("closed", true);
         if(!save(c, state)) android.util.Log.w("PhoneMirror", "Could not save mirror preferences");
@@ -229,20 +232,23 @@ public final class PhoneMirror {
     }
     // A fallback can be dismissed after the cache commit but before onSnapshot
     // creates its mirror record. Reserve a tombstone before that callback runs.
-    private static boolean silenceLinkedLocked(Context c, long id, String token) throws Exception {
+    private static boolean silenceLinkedLocked(Context c, PhoneOccurrenceKey phone) throws Exception {
         JSONArray state = records(c);
         JSONObject found = null;
         for (JSONObject a : validate(PhoneSync.cached(c))) {
-            if (a.optLong("id") == id && token.equals(a.optString("token"))) { found = a; break; }
+            if (a.optLong("id") == phone.alarmId && phone.sessionToken.equals(a.optString("token"))
+                    && phone.occurrenceId.equals(a.optString("occurrenceId"))) { found = a; break; }
         }
         long now = System.currentTimeMillis();
         if (found == null || found.optLong("expiresAt") <= now || found.optLong("startedAt") > now + 60_000) return false;
-        JSONObject r = record(state, token);
-        if (r != null && r.optLong("id") != id) return false;
-        suppressedInProcess.add(id + ":" + token);
+        JSONObject r = record(state, phone.sessionToken);
+        if (r != null && r.optLong("id") != phone.alarmId) return false;
+        WatchPresentationCoordinator.suppress(
+                WatchPresentationKey.mirror(phone.alarmId, phone.sessionToken), phone, RETAIN);
         if (r == null) {
             if (state.length() >= MAX_TOKENS) return true; // process-local fail-closed
-            r = new JSONObject().put("id", id).put("token", token).put("expiresAt", found.getLong("expiresAt"));
+            r = new JSONObject().put("id", phone.alarmId).put("token", phone.sessionToken)
+                    .put("expiresAt", found.getLong("expiresAt"));
             state.put(r);
         }
         r.put("closed", true);
@@ -254,6 +260,42 @@ public final class PhoneMirror {
         try { c.startService(new Intent(c, PhoneMirrorService.class)); } catch (RuntimeException ignored) { }
         c.sendBroadcast(new Intent("com.openclock.PHONE_MIRROR_CHANGED").setPackage(c.getPackageName()));
     }
+    static boolean phoneDismissed(Context context,long id,String token,String occurrence) {
+        if(id<=0||token==null||token.isEmpty()||occurrence==null||occurrence.isEmpty()) return false;
+        Context c=context.getApplicationContext(); boolean changed=false;
+        synchronized(LOCK) {
+            try {
+                List<JSONObject> active=validate(PhoneSync.cached(c)); JSONObject matched=null;
+                for(JSONObject a:active) if(a.optLong("id")==id&&token.equals(a.optString("token"))&&
+                        occurrence.equals(a.optString("occurrenceId"))) { matched=a; break; }
+                if(matched==null) return false;
+                JSONArray state=records(c); JSONObject r=record(state,token);
+                if(r==null&&state.length()<MAX_TOKENS) {
+                    r=new JSONObject().put("id",id).put("token",token)
+                            .put("expiresAt",System.currentTimeMillis()+MAX_SESSION);
+                    state.put(r);
+                }
+                PhoneOccurrenceKey phone = PhoneSync.mirrorOccurrenceKey(c, id, token);
+                if (phone == null || !phone.occurrenceId.equals(occurrence)) return false;
+                if(r!=null&&r.optLong("id")==id) {
+                    WatchPresentationCoordinator.suppress(
+                            WatchPresentationKey.mirror(id, token), phone, RETAIN);
+                    r.put("closed",true);
+                    save(c,state); changed=true; cancel(c,r);
+                } else {
+                    WatchPresentationCoordinator.suppress(
+                            WatchPresentationKey.mirror(id, token), phone, RETAIN);
+                    changed=true; cancel(c,matched);
+                }
+            } catch(Exception ignored) { }
+        }
+        if(changed) localChanged(c);
+        return changed;
+    }
+    static void refresh(Context c) {
+        PhoneMirrorService.refreshWatchOutput();
+        c.sendBroadcast(new Intent("com.openclock.PHONE_MIRROR_CHANGED").setPackage(c.getPackageName()));
+    }
     /** Hook after an explicit fallback dismissal committed, and after releasing AlarmStore.class.
      * The argument is the validated active row captured under that lock before finish(). */
     static void localDismissed(Context context, JSONObject fallback) {
@@ -263,12 +305,8 @@ public final class PhoneMirror {
         Context c = context.getApplicationContext(); boolean silenced = false;
         synchronized (LOCK) {
             try {
-                synchronized (PhoneSync.class) {
-                    long phoneId = fallback.optLong("_phoneId");
-                    String token = PhoneSync.linkedMirrorToken(c, fallback.optString("_phoneNode"),
-                            fallback.optString("_phoneEpoch"), phoneId, session.optString("occurrenceId"));
-                    if (token != null) silenced = silenceLinkedLocked(c, phoneId, token);
-                }
+                PhoneOccurrenceKey phone = PhoneSync.fallbackOccurrenceKey(c, fallback);
+                if (phone != null) silenced = silenceLinkedLocked(c, phone);
             } catch (Exception ignored) { }
         }
         if (silenced) localChanged(c);
@@ -278,81 +316,60 @@ public final class PhoneMirror {
      * be live; sessions arriving after the locks are released are not affected.
      * Lock order matches snapshot and individual mirror admission.
      */
-    static void dismissAllFromShake(Context context, boolean localAnchor, long id, String token) throws Exception {
-        if (id <= 0 || token == null || token.isEmpty()) return;
+    static void dismissAllFromShake(Context context, WatchDismissalCoordinator.ShakeCutoff cutoff) throws Exception {
+        if (cutoff == null) return;
         Context c = context.getApplicationContext();
         PhoneDismissalJob.beforeCommit(c);
         boolean queued = false, committed = false, hadFallback = false;
         boolean mirrorChanged = false, mirrorPersistenceFailed = false, mirrorStateUnavailable = false;
         Exception commitFailure = null;
+        JSONArray closedLocal = new JSONArray();
         synchronized (LOCK) {
             synchronized (PhoneSync.class) {
                 synchronized (AlarmStore.class) {
-                    JSONObject snapshot = PhoneSync.cached(c);
+                    if (!cutoff.stillLive(c)) return;
                     JSONArray state;
                     try { state = records(c); }
                     catch (Exception unreadable) { state = new JSONArray(); mirrorStateUnavailable = true; }
-                    JSONArray local = AlarmStore.active(c);
-                    List<JSONObject> mirrors = new ArrayList<>();
                     JSONArray identities = new JSONArray();
-                    // A snapshot can have committed before its onSnapshot callback
-                    // creates records. Include those validated active sessions too.
-                    if (!mirrorStateUnavailable && snapshot != null && snapshot.opt("active") instanceof JSONArray) try {
-                        Set<String> dismissed = AlarmStore.mirrorDismissalKeys(c);
-                        Set<String> consumed = PhoneSync.mirrorDismissalsInOutbox(c, snapshot);
-                        long now = System.currentTimeMillis();
-                        for (JSONObject a : validate(snapshot)) {
-                            JSONObject r = record(state, a.optString("token"));
-                            if ((r != null && (r.optBoolean("closed") || r.optLong("id") != a.optLong("id")))
-                                    || dismissed.contains(identity(a)) || suppressedInProcess.contains(identity(a))
-                                    || consumed.contains(a.optLong("id") + ":" + a.optString("occurrenceId", ""))
-                                    || a.optLong("startedAt") > now + 60_000 || remaining(c, a) <= 0) continue;
-                            if (r != null && (r.optLong("expiresAt") <= now)) continue;
-                            JSONObject pinned = PhoneSync.mirrorIdentity(c, a.optLong("id"), a.optString("token"));
-                            if (pinned != null) { mirrors.add(a); identities.put(pinned); }
+                    for (WatchDismissalCoordinator.Entry entry : cutoff.entries) {
+                        WatchPresentationKey presentation = entry.presentation;
+                        if (presentation.source == WatchPresentationKey.Source.LOCAL) {
+                            JSONObject current = AlarmStore.active(c, presentation.alarmId, presentation.sessionToken);
+                            if (current != null) {
+                                closedLocal.put(new JSONObject().put("id", presentation.alarmId)
+                                        .put("token", presentation.sessionToken));
+                                if (current.optBoolean("_phoneFallback")) hadFallback = true;
+                            }
+                            continue;
                         }
-                    } catch (Exception unreadable) {
-                        mirrors.clear(); identities = new JSONArray(); mirrorStateUnavailable = true;
-                    }
-                    boolean admitted = localAnchor ? AlarmStore.active(c, id, token) != null : false;
-                    if (!localAnchor) for (JSONObject a : mirrors)
-                        if (a.optLong("id") == id && token.equals(a.optString("token"))) { admitted = true; break; }
-                    if (!admitted) return;
-                    for (int i = 0; i < local.length(); i++) {
-                        JSONObject a = local.optJSONObject(i);
-                        if (a != null && a.optBoolean("_phoneFallback")) hadFallback = true;
+                        PhoneOccurrenceKey phone = PhoneSync.mirrorOccurrenceKey(
+                                c, presentation.alarmId, presentation.sessionToken);
+                        if (entry.phone == null || !entry.phone.equals(phone)) continue;
+                        identities.put(entry.phone.journalIdentity(entry.expiresAt));
                     }
                     try {
-                        // Store contract: one commit closes only the currently valid
-                        // local sessions (including fallback occurrence tombstones),
-                        // records these exact mirror identities and enqueues one
-                        // generic request. Never cancel snoozed/future generations.
-                        // False means outbox full, not that local dismissal failed.
-                        queued = AlarmStore.shakeDismissAll(c, identities);
+                        queued = AlarmStore.shakeDismissAll(c, identities, closedLocal);
                         committed = true;
                     } catch (Exception failure) { commitFailure = failure; }
-                    // Preserve immediate mirror silence even on a storage failure;
-                    // store tombstones protect replay if preference persistence fails.
-                    for (JSONObject a : mirrors) {
-                        suppressedInProcess.add(identity(a));
-                        JSONObject r = record(state, a.optString("token"));
+                    for (int i = 0; i < identities.length(); i++) {
+                        JSONObject identity = identities.getJSONObject(i);
+                        JSONObject r = record(state, identity.getString("token"));
                         if (r == null && state.length() < MAX_TOKENS) {
-                            r = new JSONObject().put("id", a.getLong("id")).put("token", a.getString("token"))
-                                    .put("expiresAt", a.getLong("expiresAt"));
+                            r = new JSONObject().put("id", identity.getLong("id"))
+                                    .put("token", identity.getString("token"))
+                                    .put("expiresAt", identity.getLong("expiresAt"));
                             state.put(r);
                         }
                         if (r != null) r.put("closed", true); else mirrorPersistenceFailed = true;
-                        cancel(c, a);
+                        cancel(c, identity);
                         mirrorChanged = true;
                     }
                     if (mirrorChanged && !save(c, state)) mirrorPersistenceFailed = true;
                     if (committed) {
-                        // The store lock excludes a new fire until cancellation is
-                        // complete. Never cancel a replacement session's notice.
                         JSONArray current = AlarmStore.active(c);
-                        for (int i = 0; i < local.length(); i++) {
-                            JSONObject old = local.optJSONObject(i);
-                            if (old == null) continue;
+                        for (int i = 0; i < closedLocal.length(); i++) {
+                            JSONObject old = closedLocal.getJSONObject(i);
                             long localId = old.optLong("id");
                             if (AlarmStore.find(current, localId) == null) try {
                                 c.getSystemService(NotificationManager.class).cancel("alarm:" + localId, 11);
@@ -368,30 +385,35 @@ public final class PhoneMirror {
             PhoneDismissalJob.schedule(c);
         }
         if (mirrorChanged) localChanged(c);
-        if (commitFailure != null) {
-            android.util.Log.w("PhoneMirror", "Shake dismissal could not be committed", commitFailure);
-        } else if (!queued) {
-            android.util.Log.w("PhoneMirror", "Phone dismissal could not be queued");
-        }
-        if (mirrorStateUnavailable)
-            android.util.Log.w("PhoneMirror", "Mirror state unavailable during shake dismissal");
-        if (mirrorPersistenceFailed && !committed)
-            android.util.Log.w("PhoneMirror", "Mirror silence may not survive restart");
+        if (commitFailure != null) android.util.Log.w("PhoneMirror",
+                "Shake dismissal could not be committed", commitFailure);
+        else if (!queued) android.util.Log.w("PhoneMirror", "Phone dismissal could not be queued");
+        if (mirrorStateUnavailable) android.util.Log.w("PhoneMirror",
+                "Mirror state unavailable during shake dismissal");
+        if (mirrorPersistenceFailed && !committed) android.util.Log.w("PhoneMirror",
+                "Mirror silence may not survive restart");
     }
 
     /** User dismissal of a live mirror: silence locally, then try the phone separately. */
     static boolean dismiss(Context context, long id, String token) {
+        return dismiss(context, id, token, null);
+    }
+
+    static boolean dismiss(Context context, long id, String token, PhoneOccurrenceKey admitted) {
         if (id <= 0 || token == null) return false;
         Context c = context.getApplicationContext();
         PhoneDismissalJob.beforeCommit(c);
-        JSONObject identity, result;
+        JSONObject result;
         synchronized (LOCK) {
             try {
                 synchronized (PhoneSync.class) {
-                    identity = PhoneSync.mirrorIdentity(c, id, token);
-                    if (identity == null) return false;
-                    result=silenceLocked(c, identity);
-                    if (result==null) return false;
+                    PhoneOccurrenceKey current = PhoneSync.mirrorOccurrenceKey(c, id, token);
+                    if (current == null || (admitted != null && !admitted.equals(current))) return false;
+                    JSONObject published = PhoneSync.mirrorIdentity(c, id, token);
+                    if (published == null) return false;
+                    JSONObject identity = current.journalIdentity(published.getLong("expiresAt"));
+                    result = silenceLocked(c, identity);
+                    if (result == null) return false;
                 }
             } catch (Exception invalid) { return false; }
         }
@@ -412,7 +434,8 @@ public final class PhoneMirror {
     }
     static void acknowledged(Context c, long id, String token) {
         synchronized (LOCK) {
-            suppressedInProcess.add(id + ":" + token);
+            PhoneOccurrenceKey phone = PhoneSync.mirrorOccurrenceKey(c, id, token);
+            WatchPresentationCoordinator.suppress(WatchPresentationKey.mirror(id, token), phone, RETAIN);
             try {
                 JSONArray state = records(c); JSONObject r = record(state, token);
                 if (r != null && r.optLong("id") == id) {
@@ -439,9 +462,7 @@ public final class PhoneMirror {
                 JSONArray state = records(c);
                 List<JSONObject> alerts = new ArrayList<>();
                 for (JSONObject a : liveLocked(c, PhoneSync.cached(c), state)) {
-                    if (WatchAction.suppressMirror(a)
-                            || WatchAction.dismissedPhoneIdentity(WatchAction.identityHint(c, a, true))
-                            || PhoneSync.hasActiveFallback(c, a.optLong("id"), a.optString("token"))) continue;
+                    if (!WatchPresentationCoordinator.shouldPresentMirror(c, a)) continue;
                     JSONObject r = record(state, a.getString("token"));
                     if (r != null && !r.optBoolean("fallbackPosted") &&
                             (a.optBoolean("sound") || a.optBoolean("vibrate"))) {
@@ -478,7 +499,7 @@ public final class PhoneMirror {
             if (actual == null || (!sound && actual.getSound() != null) || (!vibration && actual.shouldVibrate())) return;
             PendingIntent open = open(c, a);
             String label = a.optString("label").trim(); if (label.isEmpty()) label = "Phone alarm";
-            Notification.Builder b = new Notification.Builder(c, channel).setSmallIcon(R.drawable.ic_alarm)
+            Notification.Builder b = new Notification.Builder(c, channel).setSmallIcon(com.openclock.core.R.drawable.ic_alarm)
                     .setContentTitle(label).setContentText("Phone alarm · Tap for controls")
                     .setCategory(Notification.CATEGORY_ALARM).setVisibility(Notification.VISIBILITY_PUBLIC)
                     .setOnlyAlertOnce(true).setContentIntent(open).setTimeoutAfter(remaining)
@@ -526,7 +547,7 @@ public final class PhoneMirror {
         try {
             channels(c); PendingIntent open = open(c, a);
             String label = a.optString("label").trim(); if (label.isEmpty()) label = "Phone alarm";
-            Notification.Builder b = new Notification.Builder(c, CHANNEL).setSmallIcon(R.drawable.ic_alarm)
+            Notification.Builder b = new Notification.Builder(c, CHANNEL).setSmallIcon(com.openclock.core.R.drawable.ic_alarm)
                     .setContentTitle(label).setContentText("Phone alarm · Tap for controls")
                     .setCategory(Notification.CATEGORY_ALARM).setVisibility(Notification.VISIBILITY_PUBLIC)
                     .setOngoing(true).setOnlyAlertOnce(true).setContentIntent(open).setTimeoutAfter(remaining)
@@ -545,7 +566,7 @@ public final class PhoneMirror {
     }
     static Notification summary(Context c, List<JSONObject> live) {
         channels(c);
-        Notification.Builder b = new Notification.Builder(c, CHANNEL).setSmallIcon(R.drawable.ic_alarm)
+        Notification.Builder b = new Notification.Builder(c, CHANNEL).setSmallIcon(com.openclock.core.R.drawable.ic_alarm)
                 .setContentTitle("Phone alarms")
                 .setContentText("Phone alarm ringing · Tap for controls")
                 .setCategory(Notification.CATEGORY_SERVICE).setOngoing(true).setOnlyAlertOnce(true);

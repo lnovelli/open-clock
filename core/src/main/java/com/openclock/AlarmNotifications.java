@@ -5,6 +5,7 @@ import android.content.*;
 import android.net.Uri;
 
 import org.json.JSONObject;
+import com.openclock.core.R;
 
 final class AlarmNotifications {
     static final String RING_CHANNEL="ringing_v1", STATUS_CHANNEL="status_v1";
@@ -23,7 +24,7 @@ final class AlarmNotifications {
     }
     static Intent alertIntent(Context c,JSONObject a) {
         String token=a.optJSONObject("_active").optString("token");
-        return new Intent(c,AlarmActivity.class).setData(Uri.parse("openclock://ring/"+a.optLong("id")+"/"+token))
+        return new Intent(c,AlarmRole.get().alarmActivity()).setData(Uri.parse("openclock://ring/"+a.optLong("id")+"/"+token))
             .putExtra("id",a.optLong("id")).putExtra("token",token)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TOP);
     }
@@ -43,7 +44,7 @@ final class AlarmNotifications {
         String label=a.optString("label"); if(label.isEmpty()) label="Alarm";
         String origin=a.optBoolean("_phoneFallback")?" · Phone fallback, watch only":"";
         String time=a.has("_targetAt")?"Fixed instant alarm":String.format(java.util.Locale.getDefault(),"%02d:%02d",a.optInt("hour"),a.optInt("minute"));
-        Notification.Builder b=new Notification.Builder(c,channel).setSmallIcon(com.openclock.R.drawable.ic_alarm)
+        Notification.Builder b=new Notification.Builder(c,channel).setSmallIcon(R.drawable.ic_alarm)
             .setContentTitle(label).setContentText(time+origin+" · Tap for alarm controls")
             .setCategory(Notification.CATEGORY_ALARM).setVisibility(Notification.VISIBILITY_PUBLIC)
             .setOngoing(true).setOnlyAlertOnce(onlyOnce).setContentIntent(open).setDeleteIntent(action(c,a,"com.openclock.DISMISS"))
@@ -51,7 +52,7 @@ final class AlarmNotifications {
             .addAction(new Notification.Action.Builder(null,"Dismiss",action(c,a,"com.openclock.DISMISS")).build());
         if(AlarmStore.canSnooze(a)) b.addAction(new Notification.Action.Builder(null,"Snooze "+a.optInt("snoozeMinutes")+" min",action(c,a,"com.openclock.SNOOZE")).build());
         // Wear OS does not support full-screen notification intents.
-        if(AlarmPresentation.fullScreenIntentSupported()) b.setFullScreenIntent(open,true);
+        if(AlarmRole.get().fullScreenIntentSupported()) b.setFullScreenIntent(open,true);
         return b.build();
     }
     /** One platform-managed alert if Android refuses the continuous ringing service. */
@@ -116,7 +117,7 @@ final class AlarmNotifications {
     static Notification summary(Context c,int count) {
         return new Notification.Builder(c,RING_CHANNEL).setSmallIcon(R.drawable.ic_alarm).setContentTitle("Open Clock")
             .setContentText(count+" alarm(s) ringing").setOngoing(true).setOnlyAlertOnce(true)
-            .setContentIntent(PendingIntent.getActivity(c,0,new Intent(c,MainActivity.class),PendingIntent.FLAG_IMMUTABLE))
+            .setContentIntent(PendingIntent.getActivity(c,0,new Intent(c,AlarmRole.get().mainActivity()),PendingIntent.FLAG_IMMUTABLE))
             .setCategory(Notification.CATEGORY_SERVICE).build();
     }
     static synchronized void warning(Context c,String message) {
@@ -124,7 +125,7 @@ final class AlarmNotifications {
             channels(c);
             Notification n=new Notification.Builder(c,STATUS_CHANNEL).setSmallIcon(R.drawable.ic_alarm)
                 .setContentTitle("Check Open Clock alarms").setContentText(message).setStyle(new Notification.BigTextStyle().bigText(message))
-                .setAutoCancel(true).setContentIntent(PendingIntent.getActivity(c,0,new Intent(c,MainActivity.class),PendingIntent.FLAG_IMMUTABLE)).build();
+                .setAutoCancel(true).setContentIntent(PendingIntent.getActivity(c,0,new Intent(c,AlarmRole.get().mainActivity()),PendingIntent.FLAG_IMMUTABLE)).build();
             c.getSystemService(NotificationManager.class).notify("problem",20,n);
         } catch(SecurityException ignored) { /* MainActivity also exposes accessProblem(). */ }
     }
@@ -140,7 +141,7 @@ final class AlarmNotifications {
             Notification n=new Notification.Builder(c,channel).setSmallIcon(R.drawable.ic_alarm)
                 .setContentTitle("Phone alarm synchronization").setContentText(message)
                 .setStyle(new Notification.BigTextStyle().bigText(message)).setOnlyAlertOnce(true)
-                .setAutoCancel(true).setContentIntent(PendingIntent.getActivity(c,0,new Intent(c,MainActivity.class),PendingIntent.FLAG_IMMUTABLE)).build();
+                .setAutoCancel(true).setContentIntent(PendingIntent.getActivity(c,0,new Intent(c,AlarmRole.get().mainActivity()),PendingIntent.FLAG_IMMUTABLE)).build();
             nm.notify("phone-fallback-pending",20,n);
         } catch(RuntimeException ignored) { /* The watch app also displays the status. */ }
     }

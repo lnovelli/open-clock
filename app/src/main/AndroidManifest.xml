@@ -24,12 +24,7 @@
         <service android:name=".WearPhoneListener" android:exported="true" android:directBootAware="false">
             <intent-filter>
                 <action android:name="com.google.android.gms.wearable.MESSAGE_RECEIVED" />
-                <data android:scheme="wear" android:host="*" android:pathPrefix="/openclock/v1/" />
-            </intent-filter>
-            <intent-filter>
-                <action android:name="com.google.android.gms.wearable.MESSAGE_RECEIVED" />
-                <data android:scheme="wear" android:host="*" android:path="/openclock/v2/snooze" />
-                <data android:scheme="wear" android:host="*" android:path="/openclock/v2/snooze-status" />
+                <data android:scheme="wear" android:host="*" android:path="/openclock/v3/command" />
             </intent-filter>
         </service>
         <service android:name=".WearSyncJob" android:exported="true" android:permission="android.permission.BIND_JOB_SERVICE" android:directBootAware="false" />

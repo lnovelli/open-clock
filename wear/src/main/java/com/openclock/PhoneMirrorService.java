@@ -43,8 +43,17 @@ public final class PhoneMirrorService extends Service {
         vibrator = getSystemService(Vibrator.class);
         wake = getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "OpenClock:phone-mirror");
     }
+    private List<JSONObject> presentableMirrors() {
+        List<JSONObject> all = PhoneMirror.live(this);
+        List<JSONObject> presentable = new ArrayList<>();
+        for (JSONObject mirror : all) {
+            if (WatchPresentationCoordinator.shouldPresentMirror(this, mirror)) presentable.add(mirror);
+            else PhoneMirror.cancel(this, mirror);
+        }
+        return presentable;
+    }
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
-        List<JSONObject> live = PhoneMirror.live(this);
+        List<JSONObject> live = presentableMirrors();
         try { startForeground(PhoneMirror.SERVICE_ID, PhoneMirror.summary(this, live)); }
         catch (RuntimeException denied) { PhoneMirror.fallback(this); stopSelf(); return START_NOT_STICKY; }
         reconcile();
@@ -52,7 +61,7 @@ public final class PhoneMirrorService extends Service {
     }
     private void reconcile() {
         handler.removeCallbacks(tick);
-        List<JSONObject> live = PhoneMirror.live(this);
+        List<JSONObject> live = presentableMirrors();
         for (JSONObject prior : displayed) {
             boolean found = false;
             for (JSONObject a : live) if (a.optLong("id") == prior.optLong("id")
@@ -67,7 +76,7 @@ public final class PhoneMirrorService extends Service {
             WatchShakeBridge.mirror(this, true);
             JSONObject sound = null; boolean wantVibration = false;
             for (JSONObject a : live) {
-                if (WatchAction.suppressMirror(a)) continue;
+                if (!WatchPresentationCoordinator.shouldOutputMirror(this, a)) continue;
                 if (a.optBoolean("sound") && (sound == null || a.optLong("id") < sound.optLong("id"))) sound = a;
                 if (a.optBoolean("vibrate")) wantVibration = true;
             }
@@ -76,7 +85,7 @@ public final class PhoneMirrorService extends Service {
                 org.json.JSONArray local = AlarmStore.active(this);
                 for (int i = 0; i < local.length(); i++) {
                     JSONObject item = local.getJSONObject(i);
-                    if (WatchAction.suppressLocal(item)) continue;
+                    if (WatchPresentationCoordinator.suppressedLocal(this, item)) continue;
                     localSound |= AlarmStore.requestsSound(item);
                     localVibration |= item.optBoolean("vibrate");
                 }
@@ -117,7 +126,7 @@ public final class PhoneMirrorService extends Service {
     }
     private boolean soundAllowed() {
         JSONObject a = PhoneMirror.current(this, soundId, soundToken);
-        return a != null && !WatchAction.suppressMirror(a) && a.optBoolean("sound");
+        return a != null && WatchPresentationCoordinator.shouldOutputMirror(this, a) && a.optBoolean("sound");
     }
     private void play() {
         if (!soundAllowed() || audio == null) return;
@@ -141,7 +150,7 @@ public final class PhoneMirrorService extends Service {
             try { player.setDataSource(this, uri); }
             catch (Exception unavailable) {
                 player.reset(); player.setAudioAttributes(attrs); player.setLooping(true);
-                try (android.content.res.AssetFileDescriptor fd = getResources().openRawResourceFd(R.raw.alarm_sound)) {
+                try (android.content.res.AssetFileDescriptor fd = getResources().openRawResourceFd(com.openclock.core.R.raw.alarm_sound)) {
                     player.setDataSource(fd.getFileDescriptor(), fd.getStartOffset(), fd.getLength());
                 }
             }
@@ -168,7 +177,7 @@ public final class PhoneMirrorService extends Service {
             org.json.JSONArray local = AlarmStore.active(this);
             for (int i = 0; i < local.length(); i++) {
                 JSONObject item = local.optJSONObject(i);
-                if (item != null && !WatchAction.suppressLocal(item) && item.optBoolean("vibrate")) localVibrating = true;
+                if (item != null && !WatchPresentationCoordinator.suppressedLocal(this, item) && item.optBoolean("vibrate")) localVibrating = true;
             }
         } catch (RuntimeException ignored) { localVibrating = true; }
         if (!localVibrating && vibrator != null) vibrator.cancel();
@@ -178,8 +187,11 @@ public final class PhoneMirrorService extends Service {
         PhoneMirrorService service = instance;
         if (service != null) service.handler.post(service::reconcile);
     }
-    // The gesture silences both services together, so app-scoped cancellation is safe.
-    static void silenceForShake() {
+    // Immediate optimistic actions silence shared output before any store or transport work.
+    static void silenceForDismissal() { silenceForAction(); }
+    static void silenceForSnooze() { silenceForAction(); }
+    static void silenceForArbitration() { silenceForAction(); }
+    private static void silenceForAction() {
         PhoneMirrorService service = instance;
         if (service == null) return;
         service.stopAudio();

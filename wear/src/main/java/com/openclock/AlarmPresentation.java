@@ -37,7 +37,8 @@ final class AlarmPresentation {
             for (int i = 0; i < active.length(); i++) {
                 JSONObject alarm = active.optJSONObject(i);
                 if (alarm != null && alarm.optLong("id", -1) == id && alarm.optJSONObject("_active") != null
-                        && !WatchAction.dismissedLocal(alarm)) {
+                        && WatchPresentationCoordinator.shouldPresentLocal(c, alarm)) {
+                    WatchPresentationCoordinator.claimLocal(c, alarm);
                     wakeScreen(c);
                     c.startActivity(AlarmNotifications.alertIntent(c, alarm));
                     return;
@@ -54,9 +55,7 @@ final class AlarmPresentation {
             long id = alarm.optLong("id", -1);
             String token = alarm.optString("token", "");
             if (id > 0 && !token.isEmpty() && PhoneMirror.current(c, id, token) != null
-                    && !WatchAction.dismissedMirror(alarm)
-                    && !WatchAction.dismissedPhoneIdentity(WatchAction.identityHint(c, alarm, true))
-                    && !PhoneSync.hasActiveFallback(c, id, token)) {
+                    && WatchPresentationCoordinator.shouldPresentMirror(c, alarm)) {
                 wakeScreen(c);
                 c.startActivity(PhoneMirror.openIntent(c, alarm));
             }

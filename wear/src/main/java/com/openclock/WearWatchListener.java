@@ -1,5 +1,7 @@
 package com.openclock;
 
+import com.openclock.companion.CompanionProtocol;
+
 import com.google.android.gms.wearable.DataEvent;
 import com.google.android.gms.wearable.DataEventBuffer;
 import com.google.android.gms.wearable.MessageEvent;
@@ -11,7 +13,7 @@ public final class WearWatchListener extends WearableListenerService {
     @Override public void onDataChanged(DataEventBuffer events) {
         for(DataEvent e:events) {
             String path=e.getDataItem().getUri().getPath();
-            if(path!=null&&path.startsWith("/openclock/v1/")) {
+            if(path!=null&&path.startsWith(CompanionProtocol.SNAPSHOT_PATH)) {
                 PhoneSyncRepair.schedule(this,false);
                 PhoneSync.fromListener(this,false);
                 ComplicationUpdateJob.changed(this,false); break;
@@ -23,7 +25,7 @@ public final class WearWatchListener extends WearableListenerService {
         ComplicationUpdateJob.changed(this,false);
     }
     @Override public void onCapabilityChanged(CapabilityInfo info) {
-        if ("openclock_phone_v1".equals(info.getName())) {
+        if (CompanionProtocol.PHONE_CAPABILITY.equals(info.getName())) {
             PhoneSync.capabilityChanged(this);
             PhoneDismissalJob.expedite(this);
             PhoneSyncRepair.schedule(this,true);

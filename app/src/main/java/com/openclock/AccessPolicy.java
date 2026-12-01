@@ -23,6 +23,8 @@ import java.util.UUID;
 /** All authorization and state changes, including dispatch, share LOCK. */
 final class AccessPolicy {
     static final Object LOCK = new Object();
+    private static final int SCHEMA_VERSION = 3;
+    private static final String FILE = "access.json";
     private static boolean failed;
     private static final String CHANNEL = "access_requests";
     private static final int LIMIT = 100;
@@ -55,14 +57,21 @@ final class AccessPolicy {
         if(app.isDeviceProtectedStorage()) throw new IllegalStateException("Credential storage unavailable");
         return app;
     }
-    private static AtomicFile file(Context c) { return new AtomicFile(new File(storage(c).getNoBackupFilesDir(),"access-v1.json")); }
+    private static AtomicFile file(Context c) { return new AtomicFile(new File(storage(c).getNoBackupFilesDir(),FILE)); }
+    static boolean incompatibleStorageExists(Context c) {
+        try {
+            File dir=storage(c).getNoBackupFilesDir(), old=new File(dir,"access-v1.json"), current=new File(dir,FILE);
+            return (old.exists()||new File(old+".bak").exists())&&!current.exists()&&!new File(current+".bak").exists();
+        } catch(RuntimeException ignored) { return false; }
+    }
     static JSONObject load(Context c) throws Exception {
         if(failed) throw new IllegalStateException("Access storage failed");
         AtomicFile f=file(c);
-        if(!f.getBaseFile().exists() && !new File(f.getBaseFile()+".bak").exists()) return new JSONObject().put("version",1).put("records",new JSONArray()).put("lastNotice",0);
+        if(!f.getBaseFile().exists() && !new File(f.getBaseFile()+".bak").exists())
+            return new JSONObject().put("version",SCHEMA_VERSION).put("records",new JSONArray()).put("lastNotice",0);
         byte[] bytes=f.readFully(); if(bytes.length>100_000) throw new IllegalStateException();
         JSONObject s=new JSONObject(new String(bytes,StandardCharsets.UTF_8));
-        if(s.getInt("version")!=1 || s.getJSONArray("records").length()>LIMIT || s.getLong("lastNotice")<0) throw new IllegalStateException();
+        if(s.getInt("version")!=SCHEMA_VERSION || s.getJSONArray("records").length()>LIMIT || s.getLong("lastNotice")<0) throw new IllegalStateException();
         JSONArray a=s.getJSONArray("records"); java.util.HashSet<String> seen=new java.util.HashSet<>();
         for(int i=0;i<a.length();i++) {
             JSONObject r=a.getJSONObject(i); String pkg=r.getString("pkg"), cert=r.getString("cert"), state=r.getString("state"), token=r.getString("token");
@@ -146,7 +155,7 @@ final class AccessPolicy {
         try {
             Intent i=new Intent(c,AccessActivity.class).setAction("com.openclock.REVIEW_ACCESS").setData(android.net.Uri.parse("openclock://access/"+token));
             PendingIntent p=PendingIntent.getActivity(c,0,i,PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
-            Notification.Builder builder=new Notification.Builder(c,CHANNEL).setSmallIcon(com.openclock.R.drawable.ic_alarm).setContentTitle("App requests alarm access")
+            Notification.Builder builder=new Notification.Builder(c,CHANNEL).setSmallIcon(com.openclock.core.R.drawable.ic_alarm).setContentTitle("App requests alarm access")
                 .setContentText(label(c,id.pkg)+" ("+id.pkg+") · Review choices").setContentIntent(p).setAutoCancel(true).setVisibility(Notification.VISIBILITY_PRIVATE);
             // Listeners can invoke these: choices are only preselected for local review.
             String[] choices={"Allow", "Not allow", "Don't ask again"};

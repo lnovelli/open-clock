@@ -45,9 +45,9 @@ final class WatchShakeBridge implements SensorEventListener {
     };
 
     private static final class Target {
-        final boolean local; final long id; final String token;
-        Target(boolean local, long id, String token) { this.local = local; this.id = id; this.token = token; }
-        boolean same(Target other) { return other != null && local == other.local && id == other.id && token.equals(other.token); }
+        final WatchPresentationKey presentation;
+        Target(WatchPresentationKey presentation) { this.presentation = presentation; }
+        boolean same(Target other) { return other != null && presentation.equals(other.presentation); }
     }
     private WatchShakeBridge(Context context) { app = context.getApplicationContext(); }
     private static int bump(int value) { return value == Integer.MAX_VALUE ? value : value + 1; }
@@ -100,16 +100,19 @@ final class WatchShakeBridge implements SensorEventListener {
         Target best = null;
         for (int i = 0; i < local.length(); i++) {
             JSONObject a = local.optJSONObject(i), session = a == null ? null : a.optJSONObject("_active");
-            if (session == null) continue;
-            Target candidate = new Target(true, a.optLong("id"), session.optString("token"));
-            if (candidate.id > 0 && !candidate.token.isEmpty() && (best == null || candidate.id < best.id)) best = candidate;
+            if (session == null || WatchPresentationCoordinator.suppressedLocal(app, a)) continue;
+            Target candidate = new Target(WatchPresentationKey.local(a.optLong("id"), session.optString("token")));
+            if (candidate.presentation != null && (best == null
+                    || candidate.presentation.alarmId < best.presentation.alarmId)) best = candidate;
         }
         // A newly fired local occurrence preempts the mirror even before its service starts.
         if (best != null) return localService ? best : null;
         if (!mirrorService) return null;
         for (JSONObject a : PhoneMirror.live(app)) {
-            Target candidate = new Target(false, a.optLong("id"), a.optString("token"));
-            if (candidate.id > 0 && !candidate.token.isEmpty() && (best == null || candidate.id < best.id)) best = candidate;
+            if (!WatchPresentationCoordinator.shouldPresentMirror(app, a)) continue;
+            Target candidate = new Target(WatchPresentationKey.mirror(a.optLong("id"), a.optString("token")));
+            if (candidate.presentation != null && (best == null
+                    || candidate.presentation.alarmId < best.presentation.alarmId)) best = candidate;
         }
         return best;
     }
@@ -182,17 +185,11 @@ final class WatchShakeBridge implements SensorEventListener {
             return;
         }
         try {
-            // The selected session is only an admission anchor. PhoneMirror takes
-            // mirror -> sync -> store locks and captures the entire live set at
-            // one cutoff; it never broadens individual notification dismissals.
-            if ((detected.local && localService) || (!detected.local && mirrorService)) {
-                // Stop both output owners before taking store locks or doing disk I/O.
-                // If admission or commit fails, normal service reconciliation restores
-                // any still-active sessions rather than silently losing an alarm.
-                RingingService.silenceForShake();
-                PhoneMirrorService.silenceForShake();
-                PhoneMirror.dismissAllFromShake(app, detected.local, detected.id, detected.token);
-            }
+            // Admission captures the exact live cutoff and silences all captured
+            // presentations before persistence or transport runs on the worker.
+            boolean local = detected.presentation.source == WatchPresentationKey.Source.LOCAL;
+            if ((local && localService) || (!local && mirrorService))
+                WatchDismissalCoordinator.beginShake(app, detected.presentation);
         } catch (Exception failure) {
             Log.w(TAG, "Could not dismiss alarms from shake", failure);
         } finally { reconcile(); }

@@ -24,11 +24,11 @@ public final class AlarmActivity extends Activity {
     private TextView status;
     private Button snoozeButton;
     private Button dismissButton;
-    private JSONObject phoneIdentity;
+    private PhoneOccurrenceKey phoneIdentity;
     private boolean dismissalRegistered;
     private final android.content.BroadcastReceiver dismissal = new android.content.BroadcastReceiver() {
         @Override public void onReceive(android.content.Context c, Intent i) {
-            if (WatchAction.dismissPending(false, id, token) || WatchAction.dismissedPhoneIdentity(phoneIdentity)) finish();
+            if (dismissed()) finish();
         }
     };
 
@@ -36,9 +36,9 @@ public final class AlarmActivity extends Activity {
     private final Runnable check = new Runnable() {
         @Override public void run() {
             try {
-                if (WatchAction.dismissPending(false, id, token) || WatchAction.dismissedPhoneIdentity(phoneIdentity)) { finish(); return; }
+                if (dismissed()) { finish(); return; }
                 JSONObject alarm = token == null ? null : AlarmStore.active(AlarmActivity.this, id, token);
-                if (alarm == null || WatchAction.dismissedLocal(alarm)) { finish(); return; }
+                if (alarm == null || !WatchPresentationCoordinator.shouldPresentLocal(AlarmActivity.this, alarm)) { finish(); return; }
                 updateState(alarm);
                 handler.postDelayed(this, 500);
             } catch (RuntimeException e) {
@@ -84,10 +84,10 @@ public final class AlarmActivity extends Activity {
         }
         id = incomingId;
         token = incomingToken;
-        if (id <= 0 || token == null || token.isEmpty() || WatchAction.dismissPending(false, id, token)) { finish(); return; }
+        if (id <= 0 || token == null || token.isEmpty() || dismissed()) { finish(); return; }
         try {
             JSONObject alarm = AlarmStore.active(this, id, token);
-            if (alarm == null || WatchAction.dismissedLocal(alarm)) { finish(); return; }
+            if (alarm == null || !WatchPresentationCoordinator.shouldPresentLocal(this, alarm)) { finish(); return; }
             buildScreen(alarm);
             handler.post(check);
             try {
@@ -103,7 +103,7 @@ public final class AlarmActivity extends Activity {
     }
 
     private void buildScreen(JSONObject alarm) {
-        phoneIdentity = WatchAction.identityHint(this, alarm, false);
+        phoneIdentity = PhoneSync.fallbackOccurrenceKey(this, alarm);
         String name = alarm.optString("label", "").trim();
         long startedAt = alarm.optJSONObject("_active").optLong("startedAt", System.currentTimeMillis());
         String time = android.text.format.DateFormat.getTimeFormat(this).format(new Date(startedAt));
@@ -146,10 +146,10 @@ public final class AlarmActivity extends Activity {
         final long sentId = id;
         final String sentToken = token;
         if (!snooze) {
-            if (WatchAction.begin(this, false, sentId, sentToken, false, phoneIdentity, null)) finish();
+            if (WatchDismissalCoordinator.beginLocal(this, sentId, sentToken, phoneIdentity, null)) finish();
             return;
         }
-        if (WatchAction.begin(this, false, sentId, sentToken, snooze, (ok, message) -> {
+        if (WatchAction.beginSnooze(this, false, sentId, sentToken, (ok, message) -> {
             Toast.makeText(getApplicationContext(), message, Toast.LENGTH_LONG).show();
             if (isFinishing() || isDestroyed() || sentId != id || !sentToken.equals(token)) return;
             if (ok) finish();
@@ -164,6 +164,11 @@ public final class AlarmActivity extends Activity {
         }
     }
 
+    private boolean dismissed() {
+        return WatchDismissalCoordinator.isDismissed(this,
+                WatchPresentationKey.local(id, token), phoneIdentity);
+    }
+
     @Override public void onSaveInstanceState(Bundle state) {
         state.putLong("alarmId", id);
         state.putString("alarmToken", token);
@@ -173,9 +178,9 @@ public final class AlarmActivity extends Activity {
     @Override public void onResume() {
         super.onResume();
         handler.removeCallbacks(check);
-        if (WatchAction.dismissPending(false, id, token) || WatchAction.dismissedPhoneIdentity(phoneIdentity)) { finish(); return; }
-        if (Build.VERSION.SDK_INT >= 33) registerReceiver(dismissal, new android.content.IntentFilter(WatchAction.DISMISS_ADMITTED), android.content.Context.RECEIVER_NOT_EXPORTED);
-        else registerReceiver(dismissal, new android.content.IntentFilter(WatchAction.DISMISS_ADMITTED));
+        if (dismissed()) { finish(); return; }
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(dismissal, new android.content.IntentFilter(WatchDismissalCoordinator.DISMISS_ADMITTED), android.content.Context.RECEIVER_NOT_EXPORTED);
+        else registerReceiver(dismissal, new android.content.IntentFilter(WatchDismissalCoordinator.DISMISS_ADMITTED));
         dismissalRegistered = true;
         if (token != null) handler.post(check);
     }

@@ -27,14 +27,14 @@ public final class ComplicationUpdateJob extends JobService {
     private volatile Run ownRun;
 
     private static SharedPreferences prefs(Context c) {
-        return c.createDeviceProtectedStorageContext().getSharedPreferences("complication-update-v2", MODE_PRIVATE);
+        return c.createDeviceProtectedStorageContext().getSharedPreferences("complication-update", MODE_PRIVATE);
     }
     static void changed(Context context, boolean force) {
         try {
             Context c = context.getApplicationContext();
             synchronized (LOCK) {
                 SharedPreferences p = prefs(c);
-                if (!p.edit().putLong("version", p.getLong("version", 0) + 1)
+                if (!p.edit().putInt("schemaVersion",3).putLong("version", p.getLong("version", 0) + 1)
                         .putBoolean("dirty", true).putBoolean("force", force || p.getBoolean("force", false)).commit()) return;
                 if (!workerQueued) {
                     // Replace a job left by the old quota-based implementation as well.

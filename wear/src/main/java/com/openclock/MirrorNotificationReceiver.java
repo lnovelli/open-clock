@@ -19,7 +19,7 @@ public final class MirrorNotificationReceiver extends BroadcastReceiver {
         final PendingResult pending = goAsync();
         // Admission silences immediately; keep the receiver alive for the journal write.
         try {
-            if (!WatchAction.begin(app, true, id, token, false, (ok, message) -> pending.finish())) pending.finish();
+            if (!WatchDismissalCoordinator.beginMirror(app, id, token, null, pending::finish)) pending.finish();
         } catch (RuntimeException failure) {
             pending.finish(); android.util.Log.w("PhoneMirror", "Dismissal admission failed", failure);
         }

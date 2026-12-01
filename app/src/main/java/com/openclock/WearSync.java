@@ -1,5 +1,7 @@
 package com.openclock;
 
+import com.openclock.companion.CompanionProtocol;
+
 import android.app.job.JobInfo;
 import android.app.job.JobScheduler;
 import android.content.ComponentName;
@@ -19,11 +21,8 @@ import org.json.JSONObject;
 
 /** Phone-only publisher. The watch has a no-op implementation for its local store. */
 final class WearSync {
-    static final String PREFIX="/openclock/v1/", META=PREFIX+"snapshot", CHUNK=PREFIX+"chunk/";
-    static final String REQUEST=PREFIX+"request", COMMAND=PREFIX+"command", REPLY=PREFIX+"reply";
-    static final String DISMISS=PREFIX+"dismiss-occurrence", DISMISS_REPLY=PREFIX+"dismiss-occurrence-reply";
-    static final String CREATE=PREFIX+"create", CREATE_STATUS=PREFIX+"create-status", CREATE_REPLY=PREFIX+"create-reply";
-    static final String MUTATE=PREFIX+"mutate", MUTATE_STATUS=PREFIX+"mutate-status", MUTATE_REPLY=PREFIX+"mutate-reply";
+    static final String META=CompanionProtocol.SNAPSHOT_PATH,
+        CHUNK=CompanionProtocol.SNAPSHOT_CHUNK_PREFIX;
     static final int CHUNK_SIZE=60_000, MAX_CHUNKS=64, MAX_RAW=4_000_000;
     private static final int JOB=0x4f4353;
     private static final AtomicBoolean dirty=new AtomicBoolean(), queued=new AtomicBoolean();
@@ -32,6 +31,7 @@ final class WearSync {
     private static final java.util.concurrent.atomic.AtomicLong scheduleRequests=new java.util.concurrent.atomic.AtomicLong();
     private static final java.util.concurrent.ExecutorService worker=java.util.concurrent.Executors.newSingleThreadExecutor();
     private static final java.util.concurrent.ExecutorService scheduler=java.util.concurrent.Executors.newSingleThreadExecutor();
+    private static final java.util.concurrent.ExecutorService signals=java.util.concurrent.Executors.newSingleThreadExecutor();
     private static final java.util.concurrent.locks.ReentrantLock uploadLock=new java.util.concurrent.locks.ReentrantLock();
     private static final Object identityLock=new Object();
     // A timed-out Data Layer operation can still complete later. Do not start a
@@ -41,8 +41,8 @@ final class WearSync {
     // No Binder, disk, network or publisher lock under the AlarmStore lock.
     // Consequently a process death between commit and asynchronous scheduling can
     // lose this advisory wakeup; a later commit or watch refresh repairs it.
-    static boolean suppressWatchOutput(JSONObject alarm) { return false; }
-    static boolean hideWatchDismissal(JSONObject alarm) { return false; }
+    static boolean suppressWatchOutput(Context c, JSONObject alarm) { return false; }
+    static boolean hideWatchDismissal(Context c, JSONObject alarm) { return false; }
     static boolean asyncWatchDismissal() { return false; }
     static boolean routeWatchDismissal(Context c,long id,String token,Runnable done) { return false; }
     static void recoverSnoozes(Context c) { }
@@ -50,7 +50,31 @@ final class WearSync {
     static void beforeCommit(Context c) { }
     static boolean enqueueGenericDismissal(JSONObject state) { return true; }
     static void afterPhoneFallbackOccurrence(Context c) { }
-    static void afterLocalDismissal(Context c,JSONObject dismissed) { }
+    static void afterLocalDismissal(Context c,JSONObject dismissed) {
+        if(dismissed==null) return;
+        JSONObject active=dismissed.optJSONObject("_active"); if(active==null) return;
+        try {
+            String publisherEpoch=epoch(c), token=active.getString("token"), occurrence=active.getString("occurrenceId");
+            long id=dismissed.getLong("id"), now=System.currentTimeMillis();
+            JSONObject identity=new JSONObject().put("alarmId",id).put("sessionToken",token)
+                .put("occurrenceId",occurrence);
+            Context app=c.getApplicationContext();
+            signals.execute(()->{
+                try {
+                    String owner=Tasks.await(Wearable.getNodeClient(app).getLocalNode(),2,TimeUnit.SECONDS).getId();
+                    CompanionProtocol.Message message=CompanionProtocol.request(
+                        CompanionProtocol.PHONE_DISMISSED,java.util.UUID.randomUUID().toString(),owner,publisherEpoch,
+                        now,now+30_000,identity,new JSONObject().put("dismissedAt",now));
+                    byte[] body=CompanionProtocol.encode(message);
+                    com.google.android.gms.wearable.CapabilityInfo info=Tasks.await(Wearable.getCapabilityClient(app)
+                        .getCapability(CompanionProtocol.WATCH_CAPABILITY,com.google.android.gms.wearable.CapabilityClient.FILTER_REACHABLE),1,TimeUnit.SECONDS);
+                    for(com.google.android.gms.wearable.Node node:info.getNodes())
+                        Tasks.await(Wearable.getMessageClient(app).sendMessage(node.getId(),CompanionProtocol.COMMAND_PATH,
+                            body),2,TimeUnit.SECONDS);
+                } catch(Exception ignored) { /* The urgent snapshot remains the durable fallback. */ }
+            });
+        } catch(Exception ignored) { /* Advisory delivery must not affect local dismissal. */ }
+    }
     static void afterCommit(Context c) {
         try { MainActivity.wearChanged(); } finally { publishSoon(c); }
     }
@@ -135,7 +159,7 @@ final class WearSync {
     private static void publishLocked(Context c) throws Exception {
         JSONObject snapshot=AlarmStore.wearSnapshot(c);
         snapshot.put("epoch",epoch(c));
-        FixedInstantSnapshot.encode(snapshot);
+        FixedInstantSnapshot.validate(snapshot);
         byte[] raw=snapshot.toString().getBytes(StandardCharsets.UTF_8);
         if(raw.length>MAX_RAW) throw new IllegalStateException("Snapshot too large");
         ByteArrayOutputStream bytes=new ByteArrayOutputStream();
@@ -150,7 +174,8 @@ final class WearSync {
             put(c,CHUNK+i,data);
         }
         String hash=hex(MessageDigest.getInstance("SHA-256").digest(packed));
-        JSONObject meta=new JSONObject().put("revision",rev).put("count",count).put("size",packed.length)
+        JSONObject meta=new JSONObject().put("version",CompanionProtocol.VERSION)
+            .put("revision",rev).put("count",count).put("size",packed.length)
             .put("sha256",hash).put("updatedAt",snapshot.getLong("updatedAt"));
         put(c,META,meta.toString().getBytes(StandardCharsets.UTF_8));
     }
@@ -158,7 +183,11 @@ final class WearSync {
         synchronized(identityLock) {
             android.content.SharedPreferences prefs=c.createDeviceProtectedStorageContext().getSharedPreferences("wear-publisher",Context.MODE_PRIVATE);
             String epoch=prefs.getString("epoch","");
-            if(epoch.isEmpty()) { epoch=java.util.UUID.randomUUID().toString(); if(!prefs.edit().putString("epoch",epoch).commit()) throw new IllegalStateException("No publisher identity"); }
+            if(prefs.getInt("schemaVersion",0)!=3) epoch="";
+            if(epoch.isEmpty()) {
+                epoch=java.util.UUID.randomUUID().toString();
+                if(!prefs.edit().putInt("schemaVersion",3).putString("epoch",epoch).commit()) throw new IllegalStateException("No publisher identity");
+            }
             return epoch;
         }
     }

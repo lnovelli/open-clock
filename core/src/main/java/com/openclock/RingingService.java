@@ -7,6 +7,7 @@ import android.os.*;
 import android.provider.Settings;
 import org.json.*;
 import java.util.*;
+import com.openclock.core.R;
 
 /** A bounded foreground lifecycle, supporting simultaneous independent alarm sessions. */
 public final class RingingService extends Service {
@@ -54,7 +55,7 @@ public final class RingingService extends Service {
             NotificationManager nm=getSystemService(NotificationManager.class);
             for(int i=0;i<active.length();i++) {
                 JSONObject a=active.getJSONObject(i);
-                if(WearSync.hideWatchDismissal(a)) {
+                if(AlarmRole.get().hideWatchDismissal(this,a)) {
                     nm.cancel("alarm:"+a.getLong("id"),11); shown.remove(a.getLong("id")); continue;
                 }
                 current.add(a.getLong("id"));
@@ -63,16 +64,16 @@ public final class RingingService extends Service {
                     nm.notify("alarm:"+a.getLong("id"),11,AlarmNotifications.ringing(this,a)); shown.put(a.getLong("id"),session);
                 }
                 // Keep notifications and state, but temporarily silence an admitted watch action.
-                if(WearSync.suppressWatchOutput(a)) continue;
+                if(AlarmRole.get().suppressWatchOutput(this,a)) continue;
                 // Deterministic independent owners: lowest ID requesting each output.
                 if(AlarmStore.requestsSound(a)&&(sound==null||a.getLong("id")<sound.getLong("id"))) sound=a;
                 if(a.optBoolean("vibrate")&&(vibration==null||a.getLong("id")<vibration.getLong("id"))) vibration=a;
             }
             for(Long id:new HashSet<>(shown.keySet())) if(!current.contains(id)) { nm.cancel("alarm:"+id,11); shown.remove(id); }
-            if(active.length()==0) { WatchShakeBridge.local(this,false); stopForeground(STOP_FOREGROUND_REMOVE); stopSelf(); return; }
+            if(active.length()==0) { AlarmRole.get().localShake(this,false); stopForeground(STOP_FOREGROUND_REMOVE); stopSelf(); return; }
             nm.notify(AlarmNotifications.SERVICE_ID,AlarmNotifications.summary(this,active.length()));
             if(!wake.isHeld()) wake.acquire(AlarmStore.RING_TIMEOUT+10_000);
-            WatchShakeBridge.local(this,true);
+            AlarmRole.get().localShake(this,true);
             String token=sound==null?"":sound.getJSONObject("_active").getString("token");
             if(!token.equals(playing)) { stopAudio(); playing=token; playingId=sound==null?-1:sound.getLong("id"); nextAudioRetry=0; }
             long elapsed=SystemClock.elapsedRealtime();
@@ -111,7 +112,7 @@ public final class RingingService extends Service {
     }
     private boolean currentSoundAllowed() {
         JSONObject a=AlarmStore.active(this,playingId,playing);
-        return a!=null&&!WearSync.suppressWatchOutput(a)&&AlarmStore.requestsSound(a);
+        return a!=null&&!AlarmRole.get().suppressWatchOutput(this,a)&&AlarmStore.requestsSound(a);
     }
     private void startPreparedAudio() {
         // Re-read durable state at every async start boundary. A queued focus/prepared
@@ -162,8 +163,10 @@ public final class RingingService extends Service {
         RingingService service=instance;
         if(service!=null) service.handler.post(service::reconcile);
     }
-    // Called on the main looper by the Wear gesture before any dismissal I/O.
-    static void silenceForShake() {
+    // Immediate optimistic actions silence shared output before any store or transport work.
+    static void silenceForDismissal() { silenceForAction(); }
+    static void silenceForSnooze() { silenceForAction(); }
+    private static void silenceForAction() {
         RingingService service=instance;
         if(service==null) return;
         service.stopAudio();
@@ -172,7 +175,7 @@ public final class RingingService extends Service {
     }
     @Override public void onDestroy() {
         if(instance==this) instance=null;
-        WatchShakeBridge.local(this,false);
+        AlarmRole.get().localShake(this,false);
         handler.removeCallbacksAndMessages(null); unregisterReceiver(refresh); stopAudio();
         if(vibrator!=null) vibrator.cancel(); if(wake!=null&&wake.isHeld()) wake.release();
         super.onDestroy();

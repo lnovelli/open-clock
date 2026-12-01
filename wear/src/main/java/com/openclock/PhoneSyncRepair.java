@@ -61,11 +61,11 @@ public final class PhoneSyncRepair extends JobService {
                 active.remove(params.getJobId());
                 // Bound retries for permanently malformed/unavailable snapshots;
                 // later data or capability events start a fresh repair cycle.
-                android.content.SharedPreferences prefs = getSharedPreferences("phone-sync-repair-v1", MODE_PRIVATE);
+                android.content.SharedPreferences prefs = getSharedPreferences("phone-sync-repair", MODE_PRIVATE);
                 String key = "failures-" + params.getJobId();
                 int failures = complete ? 0 : prefs.getInt(key, 0) + 1;
                 boolean retry = !complete && failures < 4;
-                prefs.edit().putInt(key, retry ? failures : 0).apply();
+                prefs.edit().putInt("schemaVersion",3).putInt(key, retry ? failures : 0).apply();
                 jobFinished(params, retry);
                 // A data event during a running job must get another repair after
                 // this job finishes, even if its own snapshot read was incomplete.

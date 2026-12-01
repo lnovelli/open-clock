@@ -7,6 +7,7 @@ import android.view.View;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import org.json.JSONObject;
+import com.openclock.core.R;
 
 /** Saved alert settings, not the current ringing session or delivery state. */
 final class AlarmOutputIcons {

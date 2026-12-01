@@ -20,19 +20,21 @@ public final class PhoneMirrorActivity extends Activity {
     private String token;
     private TextView status;
     private Button dismiss, snooze;
-    private JSONObject phoneIdentity;
+    private PhoneOccurrenceKey phoneIdentity;
     private boolean dismissalRegistered;
     private final android.content.BroadcastReceiver dismissal = new android.content.BroadcastReceiver() {
         @Override public void onReceive(android.content.Context c, Intent i) {
-            if (WatchAction.dismissPending(true, id, token) || WatchAction.dismissedPhoneIdentity(phoneIdentity)) finish();
+            JSONObject current = PhoneMirror.current(c, id, token);
+            if (dismissed() || current == null
+                    || !WatchPresentationCoordinator.shouldPresentMirror(c, current)) finish();
         }
     };
 
     private final Runnable check = new Runnable() {
         @Override public void run() {
-            if (WatchAction.dismissPending(true, id, token) || WatchAction.dismissedPhoneIdentity(phoneIdentity)) { finish(); return; }
+            if (dismissed()) { finish(); return; }
             JSONObject a = PhoneMirror.current(PhoneMirrorActivity.this, id, token);
-            if (a == null || WatchAction.dismissedMirror(a) || PhoneSync.hasActiveFallback(PhoneMirrorActivity.this, id, token)) { finish(); return; }
+            if (a == null || !WatchPresentationCoordinator.shouldPresentMirror(PhoneMirrorActivity.this, a)) { finish(); return; }
             update(a);
             handler.postDelayed(this, 500);
         }
@@ -55,11 +57,11 @@ public final class PhoneMirrorActivity extends Activity {
         handler.removeCallbacks(check);
         id = intent == null ? -1 : intent.getLongExtra("id", -1);
         token = intent == null ? null : intent.getStringExtra("token");
-        if (WatchAction.dismissPending(true, id, token)) { finish(); return; }
+        if (dismissed()) { finish(); return; }
         JSONObject a = PhoneMirror.current(this, id, token);
-        if (a == null || WatchAction.dismissedMirror(a) || PhoneSync.hasActiveFallback(this, id, token)) { finish(); return; }
-        phoneIdentity = WatchAction.identityHint(this, a, true);
-        if (WatchAction.dismissedPhoneIdentity(phoneIdentity)) { finish(); return; }
+        if (a == null || !WatchPresentationCoordinator.shouldPresentMirror(this, a)) { finish(); return; }
+        phoneIdentity = PhoneSync.mirrorOccurrenceKey(this, id, token);
+        if (dismissed()) { finish(); return; }
         build(a); handler.post(check);
         // If a background foreground-service start was restricted, retry while
         // the alarm Activity is visible rather than leaving only a silent alert.
@@ -104,10 +106,10 @@ public final class PhoneMirrorActivity extends Activity {
         final long sentId = id;
         final String sentToken = token;
         if (!wantSnooze) {
-            if (WatchAction.begin(this, true, sentId, sentToken, false, phoneIdentity, null)) finish();
+            if (WatchDismissalCoordinator.beginMirror(this, sentId, sentToken, phoneIdentity, null)) finish();
             return;
         }
-        if (WatchAction.begin(this, true, sentId, sentToken, wantSnooze, (ok, message) -> {
+        if (WatchAction.beginSnooze(this, true, sentId, sentToken, (ok, message) -> {
             android.widget.Toast.makeText(getApplicationContext(), message, android.widget.Toast.LENGTH_LONG).show();
             if (isFinishing() || isDestroyed() || sentId != id || !sentToken.equals(token)) return;
             if (ok) finish();
@@ -123,13 +125,22 @@ public final class PhoneMirrorActivity extends Activity {
     }
     @Override protected void onResume() {
         super.onResume(); handler.removeCallbacks(check);
-        if (WatchAction.dismissPending(true, id, token) || WatchAction.dismissedPhoneIdentity(phoneIdentity)
-                || PhoneSync.hasActiveFallback(this, id, token)) { finish(); return; }
-        if (Build.VERSION.SDK_INT >= 33) registerReceiver(dismissal, new android.content.IntentFilter(WatchAction.DISMISS_ADMITTED), android.content.Context.RECEIVER_NOT_EXPORTED);
-        else registerReceiver(dismissal, new android.content.IntentFilter(WatchAction.DISMISS_ADMITTED));
+        if (dismissed() || WatchPresentationKey.mirror(id, token) == null
+                || !WatchPresentationCoordinator.shouldPresentMirror(this,
+                PhoneMirror.current(this, id, token))) { finish(); return; }
+        android.content.IntentFilter presentation = new android.content.IntentFilter(
+                WatchDismissalCoordinator.DISMISS_ADMITTED);
+        presentation.addAction(WatchPresentationCoordinator.PRESENTATION_CHANGED);
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(dismissal, presentation, android.content.Context.RECEIVER_NOT_EXPORTED);
+        else registerReceiver(dismissal, presentation);
         dismissalRegistered = true;
         if (token != null) handler.post(check);
     }
+    private boolean dismissed() {
+        return WatchDismissalCoordinator.isDismissed(this,
+                WatchPresentationKey.mirror(id, token), phoneIdentity);
+    }
+
     @Override protected void onPause() {
         handler.removeCallbacks(check);
         if (dismissalRegistered) { unregisterReceiver(dismissal); dismissalRegistered = false; }

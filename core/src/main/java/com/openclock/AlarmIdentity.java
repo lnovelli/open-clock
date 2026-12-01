@@ -3,7 +3,7 @@ package com.openclock;
 import org.json.*;
 import java.util.*;
 
-/** Private identity metadata. Never participates in PendingIntent or occurrence identity. */
+/** Canonical identity metadata for schema 3 state. */
 final class AlarmIdentity {
     static boolean uuid(String value) {
         return value != null && value.matches("[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}");
@@ -20,69 +20,29 @@ final class AlarmIdentity {
         row.put("_uuid",UUID.randomUUID().toString()).put("_revision",1);
     }
     static void preserve(JSONObject old,JSONObject row) throws Exception {
-        for(String key:new String[]{"_uuid","_revision","_origin","_identityUnknown"}) {
+        for(String key:new String[]{"_uuid","_revision","_origin"}) {
             row.remove(key); if(old.has(key)) row.put(key,old.get(key));
         }
     }
-    /** Legacy phone peers do not supply a source UUID. Never invent one for them. */
+    /** V3 phone rows always carry their canonical source UUID. */
     static void fallback(JSONObject row,JSONObject source) throws Exception {
-        row.remove("_uuid"); row.remove("_origin"); row.put("_revision",1);
         Object id=source.opt("uuid");
-        if(id instanceof String && uuid((String)id)) {
-            row.put("_uuid",id); row.remove("_identityUnknown");
-        } else if(source.has("uuid") && !source.isNull("uuid")) throw new IllegalArgumentException("Invalid source UUID");
-        else row.put("_identityUnknown",true);
+        if(!(id instanceof String)||!uuid((String)id)) throw new IllegalArgumentException("Invalid source UUID");
+        row.put("_uuid",id).put("_revision",1).remove("_origin");
     }
-    static boolean migrate(JSONObject state) throws Exception {
-        boolean legacy=!state.has("_identityVersion");
-        Object version=state.opt("_identityVersion");
-        if(!legacy && (!(version instanceof Integer||version instanceof Long)||state.getLong("_identityVersion")!=2))
-            throw new IllegalStateException("Unsupported identity storage");
-        JSONArray rows=state.getJSONArray("alarms");
-        if(legacy) {
-            for(int i=0;i<rows.length();i++) {
-                JSONObject row=rows.getJSONObject(i);
-                if(row.has("_uuid")||row.has("_origin")||row.has("_revision")||row.has("_identityUnknown"))
-                    throw new IllegalStateException("Partial identity migration");
-                if(row.optBoolean("_phoneFallback")) {
-                    JSONObject accepted=state.optJSONObject("_phoneAccepted"), source=null;
-                    if(accepted!=null && row.optString("_phoneNode").equals(state.optString("_phoneNode"))
-                            && row.optString("_phoneEpoch").equals(state.optString("_phoneEpoch")))
-                        source=AlarmStore.find(accepted.getJSONArray("alarms"),row.optLong("_phoneId"));
-                    fallback(row,source==null?new JSONObject():source);
-                } else fresh(row);
-            }
-            state.put("_identityVersion",2);
-        }
-        validate(rows);
-        boolean groupsMigrated=migrateGroups(state);
+    static void validateState(JSONObject state) throws Exception {
+        Object version=state.opt("schemaVersion");
+        if(!(version instanceof Integer||version instanceof Long)
+                || state.getLong("schemaVersion")!=AlarmStoreRepository.SCHEMA_VERSION
+                || !(state.opt("alarms") instanceof JSONArray) || !(state.opt("groups") instanceof JSONArray))
+            throw new IllegalStateException("Unsupported alarm storage schema");
+        JSONArray rows=state.getJSONArray("alarms"), groups=state.getJSONArray("groups");
+        validate(rows); validateGroups(groups);
         Object next=state.opt("nextId");
         if(!(next instanceof Integer||next instanceof Long)||state.getLong("nextId")<1) throw new IllegalStateException("Invalid next ID");
-        for(String list:new String[]{"alarms","groups"}) {
-            JSONArray values=state.getJSONArray(list);
-            for(int i=0;i<values.length();i++) if(values.getJSONObject(i).getLong("id")>=state.getLong("nextId"))
-                throw new IllegalStateException("Invalid next ID");
-        }
+        for(JSONArray values:new JSONArray[]{rows,groups}) for(int i=0;i<values.length();i++)
+            if(values.getJSONObject(i).getLong("id")>=state.getLong("nextId")) throw new IllegalStateException("Invalid next ID");
         AlarmV2.validateJournal(state);
-        return legacy||groupsMigrated;
-    }
-    /** Upgrade existing groups without changing IDs, names, membership or scheduling. */
-    private static boolean migrateGroups(JSONObject state) throws Exception {
-        boolean legacy=!state.has("_groupRevisionVersion");
-        Object version=state.opt("_groupRevisionVersion");
-        if(!legacy&&(!(version instanceof Integer||version instanceof Long)||state.getLong("_groupRevisionVersion")!=1))
-            throw new IllegalStateException("Unsupported group revision storage");
-        JSONArray groups=state.getJSONArray("groups");
-        if(legacy) {
-            for(int i=0;i<groups.length();i++) {
-                JSONObject group=groups.getJSONObject(i);
-                if(group.has("_revision")) throw new IllegalStateException("Partial group revision migration");
-                group.put("_revision",1);
-            }
-            state.put("_groupRevisionVersion",1);
-        }
-        validateGroups(groups);
-        return legacy;
     }
     static void validateGroups(JSONArray groups) throws Exception {
         Set<Long> ids=new HashSet<>();
@@ -112,20 +72,13 @@ final class AlarmIdentity {
             JSONObject row=rows.getJSONObject(i); Object id=row.opt("id"), rev=row.opt("_revision");
             AlarmStore.validateFixedSchedule(row);
             if(!(id instanceof Integer||id instanceof Long)||row.getLong("id")<1||!ids.add(row.getLong("id"))
-                    || !(rev instanceof Integer||rev instanceof Long)||row.getLong("_revision")<1)
+                    || !(rev instanceof Integer||rev instanceof Long)||row.getLong("_revision")<1
+                    || !(row.opt("_uuid") instanceof String)||!uuid(row.getString("_uuid")))
                 throw new IllegalStateException("Invalid stored identity");
-            if(row.has("_identityUnknown")&&!(row.opt("_identityUnknown") instanceof Boolean))
-                throw new IllegalStateException("Invalid identity marker");
-            if(row.optBoolean("_identityUnknown")) {
-                if(!row.optBoolean("_phoneFallback")||row.has("_uuid")||row.has("_origin")) throw new IllegalStateException("Invalid unknown identity");
-            } else {
-                if(!(row.opt("_uuid") instanceof String)||!uuid(row.getString("_uuid"))) throw new IllegalStateException("Invalid UUID");
-                String uuid=row.getString("_uuid"); boolean fallback=row.optBoolean("_phoneFallback");
-                // Protected old-owner and replacement fallback registrations may
-                // coexist for ONE source logical alarm. They are not new alarms.
-                if(uuids.containsKey(uuid)&&(!fallback||!uuids.get(uuid))) throw new IllegalStateException("Duplicate local UUID");
-                uuids.put(uuid,fallback);
-            }
+            String uuid=row.getString("_uuid"); boolean fallback=row.optBoolean("_phoneFallback");
+            // A protected and replacement fallback can represent one source alarm briefly.
+            if(uuids.containsKey(uuid)&&(!fallback||!uuids.get(uuid))) throw new IllegalStateException("Duplicate local UUID");
+            uuids.put(uuid,fallback);
             if(row.has("_origin")) {
                 JSONObject origin=origin(row.getJSONObject("_origin"));
                 if(!origins.add(key(origin))) throw new IllegalStateException("Duplicate origin");
@@ -149,23 +102,21 @@ final class AlarmIdentity {
     }
     private static String content(JSONObject row) throws Exception {
         JSONObject copy=new JSONObject(row.toString());
-        for(String key:new String[]{"_uuid","_revision","_origin","_identityUnknown"}) copy.remove(key);
+        for(String key:new String[]{"_uuid","_revision","_origin"}) copy.remove(key);
         return normalized(copy);
     }
-    /** Central commit policy also covers old UI/Binder/Wear/group/runtime routes. */
+    /** Central revision policy for every durable alarm/group commit path. */
     static void revisions(JSONObject state,JSONObject previous) throws Exception {
         JSONArray rows=state.getJSONArray("alarms"), prior=previous.getJSONArray("alarms");
         boolean groupsChanged=!normalized(state.getJSONArray("groups")).equals(normalized(previous.getJSONArray("groups")));
         for(int i=0;i<rows.length();i++) {
             JSONObject row=rows.getJSONObject(i), old=AlarmStore.find(prior,row.getLong("id"));
             if(old==null) {
-                if(!row.has("_revision")) { if(row.optBoolean("_phoneFallback")) fallback(row,new JSONObject()); else fresh(row); }
+                if(!row.has("_revision")) { if(row.optBoolean("_phoneFallback")) throw new IllegalStateException("Missing source UUID"); else fresh(row); }
             } else {
                 boolean branch=old.optBoolean("_phoneFallback")&&!row.optBoolean("_phoneFallback");
-                // Fallback replacement can learn a previously unknown source UUID, never change a known one.
-                if(branch) { row.remove("_origin"); row.remove("_identityUnknown"); fresh(row); }
-                else if(!old.optBoolean("_identityUnknown") || !row.optBoolean("_phoneFallback")) preserve(old,row);
-                else if(!row.has("_revision")) preserve(old,row);
+                if(branch) { row.remove("_origin"); fresh(row); }
+                else preserve(old,row);
                 long revision=old.getLong("_revision");
                 if(branch || !content(row).equals(content(old)) || (groupsChanged && !row.isNull("groupId"))) revision=Math.addExact(revision,1);
                 row.put("_revision",revision);

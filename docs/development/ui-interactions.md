@@ -1,6 +1,6 @@
 # UI and interaction development
 
-Read the current phone and Wear activities, `AlarmPresentation`, resources and [README](../../README.md) before changing interactions; source and product behavior may evolve. A build or host fixture does not establish physical layout, key routing, gesture delivery or toast visibility.
+Read the current phone and Wear activities, their focused list/editor controllers, `AlarmPresentation`, resources and [README](../../README.md) before changing interactions; source and product behavior may evolve. A build or host fixture does not establish physical layout, key routing, gesture delivery or toast visibility.
 
 ## Phone
 
@@ -34,6 +34,6 @@ Phone acknowledgements still require an accepted matching epoch and a snapshot a
 
 `WatchApplication` replaces the watch manifest's shared `ClockApplication` entry point so startup active-session recovery and MainActivity foreground reconciliation also queue on IO rather than waiting on the engine before the first frame. Preserve the post-launch recovery boundary and never run full rescheduling on receiver-only process creation; the phone application's lifecycle is unchanged.
 
-`PhoneSync` deadline/failure callbacks and advisory complication persistence after sync/local commits also run off-main; merely offloading `saveAlarm` while posting synchronous bookkeeping back to MAIN would leave the freeze intact. No protocol paths or store commit/token semantics change. The shield is scoped to the list/editor. Watch ringing-screen dismissals close the screen and silence output at admission, then commit off-main without a dismissal-status toast; a failed write retains process-local suppression until the occurrence expires. Snoozes retain their separate confirmation/failure behavior. Periodic active-state checks and key/gesture paths can still wait on engine/mirror locks. Do not describe this as eliminating every UI-thread lock or guaranteeing rendering latency.
+`PhoneSync` deadline/failure callbacks and advisory complication persistence after sync/local commits also run off-main; merely offloading `saveAlarm` while posting synchronous bookkeeping back to MAIN would leave the freeze intact. No protocol paths or store commit/token semantics change. The shield is scoped to the list/editor. Watch ringing-screen, notification and shake dismissals converge on `WatchDismissalCoordinator`: every local screen/output is stopped at admission, while persistence and bounded v3 outbox work continue off-main without dismissal-status UI. `WatchAction` remains snooze-only so snooze callbacks and warning feedback stay separate. Periodic active-state checks and key/gesture paths can still wait on engine/mirror locks; this does not guarantee a particular frame or physical wake latency.
 
 See [wear-sync.md](wear-sync.md) for snapshot races, offline fallback, dismissal scope and the complication. Run focused tests on real production formatters, navigation/gesture boundaries and state preservation; report separately any explicitly authorized phone/watch UI tests.

@@ -1,5 +1,7 @@
 package com.openclock;
 
+import com.openclock.companion.CompanionProtocol;
+
 import android.content.Context;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -42,19 +44,7 @@ final class WatchSnooze {
     static void mirror(Context context,long id,String token,Integer minutes,Callback callback,java.util.function.Consumer<JSONObject> admitted) throws Exception {
         Context c=context.getApplicationContext(); JSONObject a=PhoneMirror.current(c,id,token);
         if(a==null) { done(callback,false,"Phone occurrence no longer active"); return; }
-        // An older phone may not publish remaining-count metadata on its mirror.
-        // Prefer an exactly joined active fallback, whose engine has the durable count.
-        if(!a.has("snoozeUsed")) {
-            JSONObject identity=PhoneSync.mirrorIdentity(c,id,token); JSONArray active=AlarmStore.active(c);
-            if(identity!=null) for(int i=0;i<active.length();i++) {
-                JSONObject local=active.getJSONObject(i);
-                if(local.optBoolean("_phoneFallback")&&identity.optString("node").equals(local.optString("_phoneNode"))
-                    &&identity.optString("epoch").equals(local.optString("_phoneEpoch"))&&id==local.optLong("_phoneId")
-                    &&SnoozeProtocol.uuid(identity.optString("occurrenceId"))&&identity.getString("occurrenceId").equals(local.getJSONObject("_active").optString("occurrenceId"))) {
-                    start(c,local,local.getLong("id"),local.getJSONObject("_active").getString("token"),false,minutes,callback,admitted); return;
-                }
-            }
-        }
+        // V3 active rows carry the exact snooze allowance; never infer it from a fallback count.
         start(c,PhoneSync.snoozeTemplate(c,a),0,token,true,minutes,callback,admitted);
     }
     private static void start(Context c,JSONObject a,long localId,String token,boolean mirror,Integer minutes,Callback callback,java.util.function.Consumer<JSONObject> admitted) throws Exception {
@@ -127,7 +117,7 @@ final class WatchSnooze {
                     if(!newer) c.getSystemService(android.app.NotificationManager.class).cancel("alarm:"+local,11);
                 }
             }
-            if(result.optLong("phoneId")>0&&SnoozeProtocol.uuid(result.optString("phoneToken")))
+            if(result.optLong("phoneId")>0&&CompanionProtocol.uuid(result.optString("phoneToken")))
                 PhoneMirror.acknowledged(c,result.optLong("phoneId"),result.optString("phoneToken"));
             AlarmStore.refreshService(c);
             PhoneSync.reconcileCached(c);
@@ -135,27 +125,24 @@ final class WatchSnooze {
         }
         ComplicationUpdateJob.changed(c,false);
     }
-    static void reply(Context c,String node,byte[] body) {
-        if(body==null||body.length>4096) return;
+    static void reply(Context c,String node,CompanionProtocol.Message message) {
         try {
-            JSONObject response=new JSONObject(new String(body,java.nio.charset.StandardCharsets.UTF_8));
-            if(response.getInt("version")!=2) return;
+            JSONObject response=message.result;
             String status=response.getString("status");
-            JSONObject request=response.getJSONObject("request"); SnoozeProtocol.validate(request);
+            JSONObject request=message.snoozeRequest(); CompanionProtocol.validateSnooze(request);
             JSONObject receipt="committed".equals(status)?response.getJSONObject("receipt"):null;
-            if(receipt!=null&&!SnoozeProtocol.same(request,receipt)) return;
+            if(receipt!=null&&!CompanionProtocol.sameSnooze(request,receipt)) return;
             if(receipt==null&&!"rejected".equals(status)&&!"capacity".equals(status)&&!"unknown".equals(status)) return;
             JSONArray requests=AlarmStore.watchSnoozeRequests(c);
             for(int i=0;i<requests.length();i++) {
                 JSONObject record=requests.getJSONObject(i);
                 if(!node.equals(record.optString("node"))||!record.optString("requestId").equals(request.optString("requestId"))
-                    ||record.optJSONObject("request")==null||!SnoozeProtocol.same(record.getJSONObject("request"),request)) continue;
+                    ||record.optJSONObject("request")==null||!CompanionProtocol.sameSnooze(record.getJSONObject("request"),request)) continue;
                 if(receipt==null) {
                     CompletableFuture<JSONObject> waiting=WAIT.get(record.getString("requestId"));
                     if(waiting!=null) waiting.complete(null);
                     return;
                 }
-                // Persist late receipts even after timeout/restart; never cancel independent branches.
                 JSONObject result=AlarmStore.completeWatchSnooze(c,record.getString("requestId"),receipt,true);
                 CompletableFuture<JSONObject> waiting=WAIT.get(record.getString("requestId"));
                 if(waiting!=null) waiting.complete(receipt);
@@ -172,7 +159,7 @@ final class WatchSnooze {
                 for(int i=0;i<requests.length();i++) {
                     JSONObject r=requests.getJSONObject(i); String id=r.getString("requestId"), state=r.optString("state");
                     boolean pending="pending".equals(state), lookup="branched".equals(state)&&r.has("request")&&!r.has("receipt")
-                        &&System.currentTimeMillis()-r.optLong("createdAt")<SnoozeProtocol.LOOKUP_RETENTION;
+                        &&System.currentTimeMillis()-r.optLong("createdAt")<CompanionProtocol.LOOKUP_RETENTION;
                     if(!pending&&!lookup) continue;
                     Long previous=LOOKED.get(id);
                     if(previous!=null&&now-previous<60_000) continue;

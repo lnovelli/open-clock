@@ -11,13 +11,13 @@ public final class AlarmReceiver extends BroadcastReceiver {
             String action=intent.getAction();
             if("com.openclock.FIRE".equals(action)) {
                 if(!AlarmStore.fire(c,id,token)) return;
-                AlarmPresentation.local(c,id);
+                AlarmRole.get().presentLocalAlarm(c,id);
                 AlarmStore.recoverRinging(c);
             } else if("com.openclock.DISMISS".equals(action)||"com.openclock.SNOOZE".equals(action)) {
-                if("com.openclock.DISMISS".equals(action) && WearSync.asyncWatchDismissal()) {
+                if("com.openclock.DISMISS".equals(action) && AlarmRole.get().asyncWatchDismissal()) {
                     PendingResult pending=goAsync();
                     try {
-                        if(!WearSync.routeWatchDismissal(c,id,token,pending::finish)) pending.finish();
+                        if(!AlarmRole.get().routeWatchDismissal(c,id,token,pending::finish)) pending.finish();
                     } catch(RuntimeException failure) {
                         pending.finish(); android.util.Log.w("OpenClock","Dismissal admission failed",failure);
                     }
@@ -25,7 +25,7 @@ public final class AlarmReceiver extends BroadcastReceiver {
                 }
                 // Reject stale notification actions before either mutating the store or
                 // cancelling the per-alarm notification for a newer occurrence.
-                if("com.openclock.SNOOZE".equals(action)&&WearSync.routeSnooze(c,id,token,null)) return;
+                if("com.openclock.SNOOZE".equals(action)&&AlarmRole.get().routeSnooze(c,id,token,null)) return;
                 org.json.JSONObject dismissed;
                 synchronized(AlarmStore.class) {
                     dismissed=AlarmStore.active(c,id,token);
@@ -35,7 +35,7 @@ public final class AlarmReceiver extends BroadcastReceiver {
                     if(snooze) dismissed=null;
                     c.getSystemService(android.app.NotificationManager.class).cancel("alarm:"+id,11);
                 }
-                WearSync.afterLocalDismissal(c,dismissed);
+                AlarmRole.get().afterLocalDismissal(c,dismissed);
                 AlarmStore.refreshService(c);
             }
         } catch(Exception e) { AlarmNotifications.warning(c,AlarmStore.message(e)); }

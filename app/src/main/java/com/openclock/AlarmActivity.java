@@ -362,9 +362,14 @@ public final class AlarmActivity extends Activity {
     }
     private void complete(boolean snooze) {
         try {
-            if (AlarmStore.active(this, id, token) == null) { finish(); return; }
-            AlarmStore.finish(this, id, token, snooze, snooze ? snoozeMinutes : null);
+            JSONObject dismissed;
+            synchronized(AlarmStore.class) {
+                dismissed=AlarmStore.active(this, id, token);
+                if (dismissed == null) { finish(); return; }
+                AlarmStore.finish(this, id, token, snooze, snooze ? snoozeMinutes : null);
+            }
             getSystemService(NotificationManager.class).cancel("alarm:" + id, 11);
+            if(!snooze) WearSync.afterLocalDismissal(this,dismissed);
             AlarmStore.refreshService(this); finish();
         } catch (Exception e) { new AlertDialog.Builder(this).setTitle("Alarm unchanged").setMessage(AlarmStore.message(e)).setPositiveButton("OK", null).show(); }
     }

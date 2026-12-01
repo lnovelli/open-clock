@@ -1,5 +1,7 @@
 package com.openclock;
 
+import com.openclock.companion.CompanionProtocol;
+
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -35,39 +37,44 @@ public final class PhoneSync {
     public interface RevisionCallback { void onResult(boolean ok,String safeMessage,long revision); }
     /** status: created, unknown, or not_sent. A created result has positive alarmId and revision. */
     public interface CreateCallback { void onResult(String status,String requestId,long alarmId,long revision); }
-    private static final String PREFIX="/openclock/v1/", META=PREFIX+"snapshot", CHUNK=PREFIX+"chunk/",
-        REQUEST=PREFIX+"request", COMMAND=PREFIX+"command", REPLY=PREFIX+"reply",
-        CREATE=PREFIX+"create", CREATE_STATUS=PREFIX+"create-status", CREATE_REPLY=PREFIX+"create-reply",
-        MUTATE=PREFIX+"mutate", MUTATE_STATUS=PREFIX+"mutate-status", MUTATE_REPLY=PREFIX+"mutate-reply",
-        DISMISS_REPLY=PREFIX+"dismiss-occurrence-reply";
+    public interface MutationCallback { void onResult(String status,String requestId,long alarmId,long revision); }
+    private static final int CACHE_SCHEMA = 3;
+    private static final String META=CompanionProtocol.SNAPSHOT_PATH,
+        CHUNK=CompanionProtocol.SNAPSHOT_CHUNK_PREFIX;
     private static final int CHUNK_SIZE=60_000, MAX_CHUNKS=64, MAX_RAW=4_000_000;
-    private static final Handler MAIN=new Handler(Looper.getMainLooper());
+    static final Handler MAIN=new Handler(Looper.getMainLooper());
     private static final java.util.concurrent.ExecutorService FETCH=java.util.concurrent.Executors.newSingleThreadExecutor();
-    private static final java.util.concurrent.ExecutorService SEND=java.util.concurrent.Executors.newSingleThreadExecutor();
+    static final java.util.concurrent.ExecutorService SEND=java.util.concurrent.Executors.newSingleThreadExecutor();
     // Deadlines/failure callbacks must not wait for fallback/store locks on MAIN.
-    private static final java.util.concurrent.ScheduledExecutorService EVENTS=java.util.concurrent.Executors.newSingleThreadScheduledExecutor();
+    static final java.util.concurrent.ScheduledExecutorService EVENTS=java.util.concurrent.Executors.newSingleThreadScheduledExecutor();
     private static final AtomicBoolean fetching=new AtomicBoolean(), dirty=new AtomicBoolean(), wantsRequest=new AtomicBoolean();
     private static volatile boolean lastReadComplete;
-    private static JSONObject snapshot;
-    private static String owner="", reachable="";
+    static JSONObject snapshot;
+    static String owner="", reachable="";
     private static long identityGeneration;
-    private static long connectedUntil, complicationConfirmedUntil, lastDiscovery;
+    static long connectedUntil, complicationConfirmedUntil, lastDiscovery;
     // Failure to record advisory complication state must never block alarm controls.
-    private static boolean complicationBarrierFailed;
+    static boolean complicationBarrierFailed;
     private static Pending pending;
     private static final class Pending {
-        final String id,node,epoch,token; final long alarm,baseRevision; final boolean dismiss; final Callback callback;
-        Pending(String id,String node,String epoch,long alarm,String token,boolean dismiss,long baseRevision,Callback callback) {
-            this.id=id; this.node=node; this.epoch=epoch; this.alarm=alarm; this.token=token; this.dismiss=dismiss; this.baseRevision=baseRevision; this.callback=callback;
+        final String id,node,epoch,token,occurrence; final long alarm,baseRevision; final boolean dismiss; final Callback callback;
+        Pending(String id,String node,String epoch,long alarm,String token,String occurrence,boolean dismiss,long baseRevision,Callback callback) {
+            this.id=id; this.node=node; this.epoch=epoch; this.alarm=alarm; this.token=token; this.occurrence=occurrence; this.dismiss=dismiss; this.baseRevision=baseRevision; this.callback=callback;
         }
     }
-    private static SharedPreferences prefs(Context c) { return c.getApplicationContext().getSharedPreferences("phone-snapshot-v1",Context.MODE_PRIVATE); }
-    private static synchronized void load(Context c) {
+    private static SharedPreferences prefs(Context c) { return c.getApplicationContext().getSharedPreferences("phone-snapshot",Context.MODE_PRIVATE); }
+    static synchronized void load(Context c) {
         if(snapshot!=null) return;
         try {
             SharedPreferences p=prefs(c); owner=p.getString("owner","");
+            if(p.getInt("schemaVersion",0)!=CACHE_SCHEMA) { owner=""; snapshot=empty(); return; }
             String raw=p.getString("snapshot","");
-            snapshot=raw.length()<=MAX_RAW&&!raw.isEmpty()?FixedInstantSnapshot.decode(new JSONObject(raw)):empty();
+            if(raw.length()<=MAX_RAW&&!raw.isEmpty()) {
+                JSONObject stored=FixedInstantSnapshot.validate(new JSONObject(raw));
+                if(CompanionProtocol.integer(stored,"protocol")!=CompanionProtocol.VERSION)
+                    throw new IllegalArgumentException("Unsupported snapshot protocol");
+                snapshot=stored;
+            } else snapshot=empty();
             if(!owner.isEmpty()&&!raw.isEmpty()) {
                 if(!AlarmStore.phoneSnapshotAllowed(c,owner,snapshot)) { owner=""; snapshot=empty(); }
                 else PhoneFallback.reconcile(c,owner,snapshot);
@@ -100,8 +107,9 @@ public final class PhoneSync {
             long left = !owner.isEmpty() && owner.equals(reachable)
                     ? Math.max(0, complicationConfirmedUntil - SystemClock.elapsedRealtime()) : 0;
             JSONObject creation = pendingCreate(context), mutation = pendingMutation(context);
-            boolean unresolved = complicationBarrierFailed || pending != null || commandPrefs(context).contains("barrier")
-                    || !createActive.isEmpty() || !mutationActive.isEmpty()
+            boolean unresolved = complicationBarrierFailed || pending != null ||
+                    (commandPrefs(context).getInt("schemaVersion",0)==CACHE_SCHEMA && commandPrefs(context).contains("barrier"))
+                    || PhoneSyncMutation.actionsActive()
                     || !receiptCovered(creation, "created", copy) || !receiptCovered(mutation, "committed", copy);
             copy.put("connectedForMillis", unresolved ? 0 : left);
             copy.put("complicationUnresolved", unresolved);
@@ -115,8 +123,8 @@ public final class PhoneSync {
                 && receipt.optLong("revision", -1) >= 0
                 && copy.optLong("revision", -1) >= receipt.optLong("revision"));
     }
-    private static SharedPreferences commandPrefs(Context c) {
-        return c.getApplicationContext().getSharedPreferences("complication-command-v1", Context.MODE_PRIVATE);
+    static SharedPreferences commandPrefs(Context c) {
+        return c.getApplicationContext().getSharedPreferences("complication-command", Context.MODE_PRIVATE);
     }
     // Unknown outcomes require a phone snapshot after the bounded command window;
     // a merely newer revision is not sufficient.
@@ -124,7 +132,7 @@ public final class PhoneSync {
         try {
             if(pending!=null) return;
             SharedPreferences p=commandPrefs(c); String raw=p.getString("barrier", "");
-            if(raw.isEmpty()) return;
+            if(p.getInt("schemaVersion",0)!=CACHE_SCHEMA || raw.isEmpty()) return;
             JSONObject b=new JSONObject(raw);
             if(ComplicationPolicy.commandCovered(b,owner,copy))
                 p.edit().remove("barrier").commit();
@@ -153,7 +161,7 @@ public final class PhoneSync {
             this.node=node; this.epoch=epoch; this.json=json; this.localComplete=localComplete;
         }
     }
-    private static String snapshotContent(JSONObject value) throws Exception {
+    static String snapshotContent(JSONObject value) throws Exception {
         JSONObject copy=new JSONObject(value.toString()); copy.remove("connected"); return copy.toString();
     }
     static RefreshAttempt requestExplicitRefresh(Context context) throws Exception {
@@ -214,12 +222,12 @@ public final class PhoneSync {
         } catch (InterruptedException stopped) { Thread.currentThread().interrupt(); return false; }
         catch (Exception ignored) { return false; /* A later event or job retries. */ }
     }
-    private static void broadcast(Context c) {
+    static void broadcast(Context c) {
         WatchSnooze.recover(c);
         MAIN.post(() -> c.sendBroadcast(new Intent(ACTION_CHANGED).setPackage(c.getPackageName())));
         EVENTS.execute(() -> ComplicationUpdateJob.changed(c, false));
     }
-    private static void startFetch(Context c,boolean request) {
+    static void startFetch(Context c,boolean request) {
         if(request) wantsRequest.set(true);
         if(!fetching.compareAndSet(false,true)) { dirty.set(true); return; }
         FETCH.execute(()->{
@@ -233,7 +241,7 @@ public final class PhoneSync {
         });
     }
     static String onePhone(Context c) throws Exception {
-        CapabilityInfo info=Tasks.await(Wearable.getCapabilityClient(c).getCapability("openclock_phone_v1",CapabilityClient.FILTER_REACHABLE),5,TimeUnit.SECONDS);
+        CapabilityInfo info=Tasks.await(Wearable.getCapabilityClient(c).getCapability(CompanionProtocol.PHONE_CAPABILITY,CapabilityClient.FILTER_REACHABLE),5,TimeUnit.SECONDS);
         if(info.getNodes().size()!=1) return "";
         Node node=info.getNodes().iterator().next(); return node.getId();
     }
@@ -251,15 +259,22 @@ public final class PhoneSync {
         broadcast(c);
         if(node.isEmpty()) { if(attempt==null) lastReadComplete=discoverySucceeded; return; }
         if(request) {
-            if(attempt==null) Wearable.getMessageClient(c).sendMessage(node,REQUEST,new byte[0]);
-            else try {
-                Wearable.getMessageClient(c).sendMessage(node,REQUEST,new byte[0])
-                        .addOnFailureListener(EVENTS,e->attempt.sendFailed=true);
-            } catch(Exception failure) { attempt.sendFailed=true; }
+            long issued=System.currentTimeMillis();
+            String requestEpoch;
+            synchronized(PhoneSync.class) {
+                load(c); String known=snapshot.optString("epoch","");
+                requestEpoch=CompanionProtocol.uuid(known)?known:"00000000-0000-0000-0000-000000000000";
+            }
+            try {
+                com.google.android.gms.tasks.Task<Integer> sent=send(c,node,CompanionProtocol.REQUEST_SNAPSHOT,
+                    UUID.randomUUID().toString(),node,requestEpoch,issued,issued+20_000,new JSONObject(),new JSONObject());
+                if(attempt!=null) sent.addOnFailureListener(EVENTS,e->attempt.sendFailed=true);
+            } catch(Exception failure) { if(attempt!=null) attempt.sendFailed=true; }
         }
         try {
             byte[] metaBytes=get(c,node,META); if(metaBytes==null||metaBytes.length>2048) return;
             JSONObject meta=new JSONObject(new String(metaBytes,StandardCharsets.UTF_8));
+            if(CompanionProtocol.integer(meta,"version")!=CompanionProtocol.VERSION) return;
             long rev=meta.getLong("revision"); int count=meta.getInt("count"), size=meta.getInt("size");
             String hash=meta.getString("sha256");
             if(rev<0||count<1||count>MAX_CHUNKS||size<1||size>MAX_CHUNKS*CHUNK_SIZE||
@@ -280,11 +295,12 @@ public final class PhoneSync {
                 while((n=in.read(buf))!=-1) { if(raw.size()+n>MAX_RAW) return; raw.write(buf,0,n); }
             }
             String json=new String(raw.toByteArray(),StandardCharsets.UTF_8);
-            JSONObject next=FixedInstantSnapshot.decode(new JSONObject(json));
+            JSONObject next=FixedInstantSnapshot.validate(new JSONObject(json));
             JSONArray alarms=next.getJSONArray("alarms"), groups=next.getJSONArray("groups"), active=next.getJSONArray("active");
             String epoch=next.getString("epoch");
-            if(next.getLong("revision")!=rev||next.getLong("updatedAt")!=meta.getLong("updatedAt")||
-                !epoch.matches("[0-9a-f-]{36}")||alarms.length()>500||groups.length()>100||active.length()>500) return;
+            if(CompanionProtocol.integer(next,"protocol")!=CompanionProtocol.VERSION||
+                next.getLong("revision")!=rev||next.getLong("updatedAt")!=meta.getLong("updatedAt")||
+                !CompanionProtocol.uuid(epoch)||alarms.length()>500||groups.length()>100||active.length()>500) return;
             synchronized(PhoneSync.class) {
                 // A repair reading the identical data must not continuously enqueue itself.
                 if(!node.equals(owner)||!epoch.equals(snapshot.optString("epoch"))||rev!=snapshot.optLong("revision",-1)||
@@ -300,7 +316,7 @@ public final class PhoneSync {
                 if(!AlarmStore.phoneSnapshotAllowed(c,node,next)) return;
                 PhoneFallback.reconcile(c,node,next);
                 if(!AlarmStore.phoneSnapshotAccepted(c,node,next)) return;
-                if(!prefs(c).edit().putString("owner",node).putString("snapshot",json).commit()) return;
+                if(!prefs(c).edit().putInt("schemaVersion",CACHE_SCHEMA).putString("owner",node).putString("snapshot",json).commit()) return;
                 if(!node.equals(owner)||!epoch.equals(snapshot.optString("epoch"))) identityGeneration++;
                 owner=node; snapshot=next; next.put("connected",true);
                 if(attempt!=null) { attempt.readNode=node; attempt.readEpoch=epoch; attempt.readJson=json; }
@@ -323,7 +339,15 @@ public final class PhoneSync {
             broadcast(c);
         } catch(Exception ignored) { }
     }
-    private static byte[] get(Context c,String node,String path) throws Exception {
+    static com.google.android.gms.tasks.Task<Integer> send(Context c,String node,String operation,
+            String requestId,String owner,String epoch,long issued,long expires,JSONObject identity,
+            JSONObject payload) throws Exception {
+        CompanionProtocol.Message message=CompanionProtocol.request(operation,requestId,owner,epoch,
+            issued,expires,identity,payload);
+        return Wearable.getMessageClient(c).sendMessage(node,CompanionProtocol.COMMAND_PATH,
+            CompanionProtocol.encode(message));
+    }
+    static byte[] get(Context c,String node,String path) throws Exception {
         Uri uri=new Uri.Builder().scheme("wear").authority(node).path(path).build();
         DataItem item=Tasks.await(Wearable.getDataClient(c).getDataItem(uri),5,TimeUnit.SECONDS);
         return item==null?null:item.getData();
@@ -343,7 +367,7 @@ public final class PhoneSync {
     public static void command(Context context,JSONObject input,Callback callback) {
         final Context c=context.getApplicationContext();
         if(callback==null) return;
-        final String node,id,epoch,op,token; final long rev,alarm; final boolean value;
+        final String node,id,epoch,op,token,occurrence; final long rev,alarm; final boolean value;
         try {
             if(input==null||!(input.opt("id") instanceof Number)) throw new IllegalArgumentException();
             op=input.optString("op"); alarm=new java.math.BigDecimal(input.get("id").toString()).longValueExact();
@@ -360,9 +384,24 @@ public final class PhoneSync {
             synchronized(PhoneSync.class) {
                 load(c); if(pending!=null||reachable.isEmpty()||!reachable.equals(owner)||SystemClock.elapsedRealtime()>=connectedUntil) throw new IllegalStateException();
                 node=owner; rev=snapshot.getLong("revision"); epoch=snapshot.getString("epoch"); id=UUID.randomUUID().toString();
+                String exact="";
+                if("finish".equals(op)) {
+                    JSONArray active=snapshot.optJSONArray("active");
+                    if(active==null) throw new IllegalStateException();
+                    for(int i=0;i<active.length();i++) {
+                        JSONObject row=active.optJSONObject(i);
+                        if(row!=null&&row.optLong("id")==alarm&&token.equals(row.optString("token"))&&
+                                CompanionProtocol.uuid(row.optString("occurrenceId"))) {
+                            if(!exact.isEmpty()) throw new IllegalStateException();
+                            exact=row.getString("occurrenceId");
+                        }
+                    }
+                    if(exact.isEmpty()) throw new IllegalStateException();
+                }
+                occurrence=exact;
                 try {
                     SharedPreferences cp=commandPrefs(c);
-                    JSONObject previous=cp.contains("barrier") ? new JSONObject(cp.getString("barrier","{}")) : null;
+                    JSONObject previous=cp.getInt("schemaVersion",0)==CACHE_SCHEMA && cp.contains("barrier") ? new JSONObject(cp.getString("barrier","{}")) : null;
                     JSONObject barrier=new JSONObject().put("id",id).put("node",node).put("epoch",epoch)
                             .put("revision",rev).put("ack",false).put("safeAfter",System.currentTimeMillis()+60_000L);
                     if(previous!=null) {
@@ -371,163 +410,35 @@ public final class PhoneSync {
                             barrier.put("safeAfter",Math.max(barrier.getLong("safeAfter"),previous.optLong("safeAfter",Long.MAX_VALUE)));
                         else barrier.put("safeAfter",Long.MAX_VALUE);
                     }
-                    if(!cp.edit().putString("barrier",barrier.toString()).commit()) complicationBarrierFailed=true;
+                    if(!cp.edit().putInt("schemaVersion",CACHE_SCHEMA).putString("barrier",barrier.toString()).commit()) complicationBarrierFailed=true;
                 } catch(Exception failure) { complicationBarrierFailed=true; }
-                pending=new Pending(id,node,epoch,alarm,token,"finish".equals(op)&&!value,rev,callback);
+                pending=new Pending(id,node,epoch,alarm,token,occurrence,"finish".equals(op)&&!value,rev,callback);
             }
         } catch(Exception e) { MAIN.post(()->callback.onResult(false,"Phone unavailable or snapshot not ready; refresh")); return; }
         broadcast(c);
         EVENTS.schedule(()->finish(c,id,false,"Result unknown; refresh on watch"),25_000,TimeUnit.MILLISECONDS);
-        sendCommand(c,id,node,epoch,op,alarm,token,value,rev);
+        sendCommand(c,id,node,epoch,op,alarm,token,occurrence,value,rev);
         if("finish".equals(op)&&!value) {
-            EVENTS.schedule(()->sendCommand(c,id,node,epoch,op,alarm,token,value,rev),7_000,TimeUnit.MILLISECONDS);
-            EVENTS.schedule(()->sendCommand(c,id,node,epoch,op,alarm,token,value,rev),14_000,TimeUnit.MILLISECONDS);
+            EVENTS.schedule(()->sendCommand(c,id,node,epoch,op,alarm,token,occurrence,value,rev),7_000,TimeUnit.MILLISECONDS);
+            EVENTS.schedule(()->sendCommand(c,id,node,epoch,op,alarm,token,occurrence,value,rev),14_000,TimeUnit.MILLISECONDS);
         }
     }
-    private static boolean canonicalUuid(String value) {
-        try { return value != null && UUID.fromString(value).toString().equals(value); }
-        catch (RuntimeException invalid) { return false; }
-    }
-    // Called only outside the store lock. A token alone is not a fallback link:
-    // node, epoch, phone alarm and occurrence must all agree with the cache.
-    static synchronized String linkedMirrorToken(Context context, String node, String epoch,
-                                                  long alarm, String occurrence) {
-        load(context.getApplicationContext());
-        if (node == null || node.isEmpty() || !node.equals(owner) || !canonicalUuid(epoch)
-                || !epoch.equals(snapshot.optString("epoch")) || alarm <= 0 || !canonicalUuid(occurrence)) return null;
-        JSONArray active = snapshot.optJSONArray("active");
-        if (active == null) return null;
-        String result = null;
-        for (int i = 0; i < active.length(); i++) {
-            JSONObject row = active.optJSONObject(i);
-            if (row == null || row.optLong("id") != alarm) continue;
-            String token = row.optString("token", "");
-            if (result != null || !canonicalUuid(token) || !occurrence.equals(row.optString("occurrenceId"))
-                    || row.optLong("expiresAt") <= System.currentTimeMillis()) return null;
-            result = token;
-        }
-        return result;
-    }
-    // A mirror first discovered after a local fallback dismissal must not ring
-    // the same occurrence while its durable phone request is still in the outbox.
-    static synchronized java.util.Set<String> mirrorDismissalsInOutbox(Context context, JSONObject expected) {
-        java.util.Set<String> result = new java.util.HashSet<>();
-        Context c = context.getApplicationContext();
-        load(c);
-        if (snapshot != expected || owner.isEmpty()) return result;
-        String epoch = snapshot.optString("epoch", "");
-        if (!canonicalUuid(epoch)) return result;
-        try {
-            result.addAll(AlarmStore.consumedPhoneOccurrences(c, owner, epoch));
-            JSONArray entries = AlarmStore.pendingPhoneDismissals(c);
-            for (int i = 0; i < entries.length(); i++) {
-                JSONObject item = entries.optJSONObject(i);
-                if (item == null) continue;
-                long id = item.optLong("id");
-                String occurrence = item.optString("occurrenceId", "");
-                if (id > 0 && canonicalUuid(occurrence) && owner.equals(item.optString("node"))
-                        && epoch.equals(item.optString("epoch")) && item.optLong("expiresAt") > System.currentTimeMillis())
-                    result.add(id + ":" + occurrence);
-            }
-            entries = AlarmStore.genericDismissals(c);
-            for (int i = 0; i < entries.length(); i++) {
-                JSONObject item=entries.optJSONObject(i);
-                if(item==null) continue;
-                long id=item.optLong("fallbackId");
-                String occurrence=item.optString("fallbackOccurrence", "");
-                if(id>0&&canonicalUuid(occurrence)&&owner.equals(item.optString("fallbackNode"))&&
-                        epoch.equals(item.optString("fallbackEpoch"))&&item.optLong("expiresAt")>System.currentTimeMillis())
-                    result.add(id+":"+occurrence);
-            }
-        } catch (RuntimeException unavailable) { /* no guessed match */ }
-        return result;
-    }
-    static synchronized JSONObject mirrorIdentity(Context context, long id, String token) {
-        load(context.getApplicationContext());
-        if (owner.isEmpty() || !canonicalUuid(snapshot.optString("epoch")) || !canonicalUuid(token)) return null;
-        JSONArray active = snapshot.optJSONArray("active");
-        if (active == null) return null;
-        JSONObject found = null;
-        for (int i = 0; i < active.length(); i++) {
-            JSONObject row = active.optJSONObject(i);
-            if (row == null || row.optLong("id") != id) continue;
-            if (found != null || !token.equals(row.optString("token"))
-                    || row.optLong("expiresAt") <= System.currentTimeMillis()) return null;
-            found = row;
-        }
-        if (found == null) return null;
-        try { return new JSONObject().put("node", owner).put("epoch", snapshot.getString("epoch"))
-                .put("id", id).put("token", token).put("occurrenceId", found.optString("occurrenceId", ""))
-                .put("expiresAt", found.getLong("expiresAt")); }
-        catch (Exception invalid) { return null; }
-    }
-    // Presentation arbitration only: never dismiss either occurrence here.
-    // Keep the established PhoneSync -> AlarmStore lock order.
-    static synchronized boolean hasActiveFallback(Context context, long id, String token) {
-        JSONObject identity = mirrorIdentity(context, id, token);
-        if (identity == null) return false;
-        String occurrence = identity.optString("occurrenceId", "");
-        if (!canonicalUuid(occurrence)) return false;
-        JSONArray local = AlarmStore.active(context);
-        for (int i = 0; i < local.length(); i++) {
-            JSONObject row = local.optJSONObject(i);
-            JSONObject active = row == null ? null : row.optJSONObject("_active");
-            if (active != null && row.optBoolean("_phoneFallback") && !AlarmStore.localPhoneSnooze(row) && PhoneOccurrence.same(
-                    identity.optString("node"), identity.optString("epoch"), id, occurrence,
-                    row.optString("_phoneNode"), row.optString("_phoneEpoch"), row.optLong("_phoneId", -1),
-                    active.optString("occurrenceId"))) return true;
-        }
-        return false;
-    }
-    private static boolean sameMirrorIdentity(Context c, JSONObject identity) {
-        if (identity == null) return false;
-        JSONObject current = mirrorIdentity(c, identity.optLong("id"), identity.optString("token"));
-        return current != null && identity.optString("node").equals(current.optString("node"))
-                && identity.optString("epoch").equals(current.optString("epoch"))
-                && identity.optString("occurrenceId").equals(current.optString("occurrenceId"));
-    }
-    static synchronized void commandMirrorDismiss(Context c, JSONObject identity) {
-        if (!sameMirrorIdentity(c, identity)) return;
-        try {
-            JSONObject cmd = new JSONObject().put("op", "finish").put("id", identity.getLong("id"))
-                    .put("token", identity.getString("token")).put("snooze", false);
-            command(c, cmd, (ok, message) -> requestSnapshot(c));
-        } catch (Exception invalid) { requestSnapshot(c); }
-    }
-    private static boolean noNewerSession(JSONObject snap,long alarm,String token) {
-        JSONArray active=snap.optJSONArray("active");
-        if(active==null) return false;
-        for(int i=0;i<active.length();i++) {
-            JSONObject row=active.optJSONObject(i);
-            if(row!=null&&row.optLong("id")==alarm&&!token.equals(row.optString("token"))) return false;
-        }
-        return true;
-    }
-    private static boolean hasActiveSession(JSONObject snap,long alarm,String token) {
-        JSONArray active=snap.optJSONArray("active");
-        if(active==null) return false;
-        for(int i=0;i<active.length();i++) {
-            JSONObject row=active.optJSONObject(i);
-            if(row!=null&&row.optLong("id")==alarm&&token.equals(row.optString("token"))&&
-                    row.optLong("expiresAt")>System.currentTimeMillis()) return true;
-        }
-        return false;
-    }
-    static synchronized boolean dismissalOwner(Context c,String node,String epoch,long alarm,String occurrence) {
-        load(c);
-        if(!node.equals(owner)||!epoch.equals(snapshot.optString("epoch"))) return false;
-        JSONArray active=snapshot.optJSONArray("active");
-        if(active==null) return false;
-        for(int i=0;i<active.length();i++) {
-            JSONObject row=active.optJSONObject(i);
-            if(row!=null&&row.optLong("id")==alarm) {
-                String current=row.optString("occurrenceId","");
-                if(!occurrence.equals(current)) return false;
-            }
-        }
-        return true;
-    }
-    private static void sendCommand(Context c,String id,String node,String epoch,String op,long alarm,String token,boolean value,long rev) {
+    private static boolean canonicalUuid(String value) { return PhoneSyncOccurrence.canonicalUuid(value); }
+    static synchronized String linkedMirrorToken(Context c,String node,String epoch,long alarm,String occurrence) { return PhoneSyncOccurrence.linkedMirrorToken(c,node,epoch,alarm,occurrence); }
+    static synchronized java.util.Set<String> mirrorDismissalsInOutbox(Context c,JSONObject expected) { return PhoneSyncOccurrence.mirrorDismissalsInOutbox(c,expected); }
+    static synchronized JSONObject mirrorIdentity(Context c,long id,String token) { return PhoneSyncOccurrence.mirrorIdentity(c,id,token); }
+    static synchronized PhoneOccurrenceKey mirrorOccurrenceKey(Context c,long id,String token) { return PhoneSyncOccurrence.mirrorOccurrenceKey(c,id,token); }
+    static synchronized PhoneOccurrenceKey fallbackOccurrenceKey(Context c,JSONObject fallback) { return PhoneSyncOccurrence.fallbackOccurrenceKey(c,fallback); }
+    static synchronized boolean hasActiveFallback(Context c,PhoneOccurrenceKey mirror) { return PhoneSyncOccurrence.hasActiveFallback(c,mirror); }
+    static synchronized void commandMirrorDismiss(Context c,JSONObject identity) { PhoneSyncOccurrence.commandMirrorDismiss(c,identity); }
+    static synchronized boolean dismissalOwner(Context c,String node,String epoch,long alarm,String occurrence) { return PhoneSyncOccurrence.dismissalOwner(c,node,epoch,alarm,occurrence); }
+    static synchronized JSONObject snoozeTemplate(Context c,JSONObject mirror) throws Exception { return PhoneSyncOccurrence.snoozeTemplate(c,mirror); }
+    static synchronized JSONObject snoozeIdentity(Context c,JSONObject local,boolean mirror) throws Exception { return PhoneSyncOccurrence.snoozeIdentity(c,local,mirror); }
+    static void sendSnooze(Context c,JSONObject record,boolean status) throws Exception { PhoneSyncOccurrence.sendSnooze(c,record,status); }
+    static synchronized String acceptedEpoch(Context c,String node) { return PhoneSyncOccurrence.acceptedEpoch(c,node); }
+    static synchronized boolean fallbackOwner(Context c,String node,String epoch) { return PhoneSyncOccurrence.fallbackOwner(c,node,epoch); }
+    private static void sendCommand(Context c,String id,String node,String epoch,String op,long alarm,
+            String token,String occurrence,boolean value,long rev) {
         SEND.execute(()->{
             try {
                 if(!node.equals(onePhone(c))) {
@@ -538,21 +449,23 @@ public final class PhoneSync {
                 synchronized(PhoneSync.class) {
                     if(pending==null||!id.equals(pending.id)||!node.equals(owner)||!node.equals(reachable)||
                             !epoch.equals(snapshot.optString("epoch"))||SystemClock.elapsedRealtime()>=connectedUntil||
-                            (pending.dismiss&&!hasActiveSession(snapshot,alarm,token))) return;
+                            (pending.dismiss&&!PhoneSyncOccurrence.hasActiveSession(snapshot,alarm,token))) return;
                     issued=System.currentTimeMillis();
                     try {
                         SharedPreferences cp=commandPrefs(c); JSONObject b=new JSONObject(cp.getString("barrier","{}"));
                         if(id.equals(b.optString("id"))) {
                             b.put("safeAfter",Math.max(b.optLong("safeAfter",Long.MAX_VALUE),issued+60_000L));
-                            if(!cp.edit().putString("barrier",b.toString()).commit()) complicationBarrierFailed=true;
+                            if(!cp.edit().putInt("schemaVersion",CACHE_SCHEMA).putString("barrier",b.toString()).commit()) complicationBarrierFailed=true;
                         }
                     } catch(Exception failure) { complicationBarrierFailed=true; }
                 }
-                JSONObject cmd=new JSONObject().put("op",op).put("id",alarm)
-                    .put("epoch",epoch).put("requestId",id).put("issuedAt",issued);
-                if("setEnabled".equals(op)) cmd.put("enabled",value).put("revision",rev);
-                else cmd.put("token",token).put("snooze",value);
-                Wearable.getMessageClient(c).sendMessage(node,COMMAND,cmd.toString().getBytes(StandardCharsets.UTF_8))
+                JSONObject payload=new JSONObject().put("op",op), identity=new JSONObject();
+                if("setEnabled".equals(op)) payload.put("alarmId",alarm).put("enabled",value).put("revision",rev);
+                else {
+                    payload.put("snooze",value);
+                    identity.put("alarmId",alarm).put("sessionToken",token).put("occurrenceId",occurrence);
+                }
+                send(c,node,CompanionProtocol.COMMAND,id,node,epoch,issued,issued+15_000,identity,payload)
                     .addOnFailureListener(EVENTS,e->commandFailure(c,id));
             } catch(Exception e) { commandFailure(c,id); }
         });
@@ -563,365 +476,79 @@ public final class PhoneSync {
         }
         finish(c,id,false,"Result unknown; refresh on watch");
     }
-    private static CreateCallback createCallback;
-    private static String createActive="";
-    private static String createNonce="";
-    private static long createAttempt;
-    private static SharedPreferences createPrefs(Context c) {
-        return c.getApplicationContext().getSharedPreferences("phone-create-v1",Context.MODE_PRIVATE);
-    }
-    /** Durable last create receipt/uncertainty, or null. Treat unknown as potentially created. */
-    public static synchronized JSONObject pendingCreate(Context context) {
-        try {
-            String raw=createPrefs(context).getString("request","");
-            return raw.isEmpty()?null:new JSONObject(raw);
-        } catch(Exception e) { throw new IllegalStateException("Unreadable create state",e); }
-    }
-    /** Explicitly discard the barrier only after the user understands an unknown may have created an alarm. */
-    public static synchronized boolean forgetCreate(Context context,String requestId) {
-        JSONObject p=pendingCreate(context);
-        if(p==null||!p.optString("requestId").equals(requestId)||!createActive.isEmpty()) return false;
-        boolean removed=createPrefs(context).edit().remove("request").commit();
-        if(removed) broadcast(context.getApplicationContext());
-        return removed;
-    }
-    /**
-     * Create one phone-owned, enabled, non-repeating alarm. Fields: integer hour/minute;
-     * optional exact yyyy-MM-dd date, trimmed label (<=200 UTF-16 units), boolean sound/vibrate.
-     * Omitted options use store defaults. No retries; uncertainty is durable across process death.
-     */
-    public static void createAlarm(Context context,JSONObject input,CreateCallback callback) {
-        if(callback==null) return;
-        Context c=context.getApplicationContext(); String id="";
-        try {
-            if(input==null) throw new IllegalArgumentException();
-            java.util.Iterator<String> keys=input.keys();
-            while(keys.hasNext()) if(!java.util.Arrays.asList("hour","minute","date","label","sound","vibrate").contains(keys.next())) throw new IllegalArgumentException();
-            Object h=input.opt("hour"), m=input.opt("minute");
-            if(!((h instanceof Integer)||(h instanceof Long))||!((m instanceof Integer)||(m instanceof Long))) throw new IllegalArgumentException();
-            long hour=((Number)h).longValue(), minute=((Number)m).longValue();
-            if(hour<0||hour>23||minute<0||minute>59) throw new IllegalArgumentException();
-            String date="", label="";
-            if(input.has("date")&&!input.isNull("date")) {
-                if(!(input.get("date") instanceof String)) throw new IllegalArgumentException();
-                date=input.getString("date"); AlarmTimes.parseDate(date);
-            }
-            if(input.has("label")) {
-                if(!(input.get("label") instanceof String)) throw new IllegalArgumentException();
-                label=input.getString("label"); if(label.length()>200||!label.equals(label.trim())) throw new IllegalArgumentException();
-            }
-            for(String key:new String[]{"sound","vibrate"}) if(input.has(key)&&!(input.get(key) instanceof Boolean)) throw new IllegalArgumentException();
-            boolean sound=input.optBoolean("sound",false), vibrate=input.optBoolean("vibrate",true);
-            String node,epoch,nonce=UUID.randomUUID().toString(); long issued=System.currentTimeMillis();
-            synchronized(PhoneSync.class) {
-                load(c); JSONObject previous=pendingCreate(c);
-                if(!createActive.isEmpty()||(previous!=null&&!"created".equals(previous.optString("status")))||
-                    reachable.isEmpty()||!reachable.equals(owner)||SystemClock.elapsedRealtime()>=connectedUntil) throw new IllegalStateException();
-                node=owner; epoch=snapshot.getString("epoch"); id=UUID.randomUUID().toString();
-                JSONObject details=new JSONObject().put("hour",hour).put("minute",minute).put("label",label)
-                    .put("sound",sound).put("vibrate",vibrate).put("date",date.isEmpty()?JSONObject.NULL:date);
-                JSONObject record=new JSONObject().put("requestId",id).put("node",node).put("epoch",epoch)
-                    .put("status","unknown").put("alarm",details);
-                if(!createPrefs(c).edit().putString("request",record.toString()).commit()) throw new IllegalStateException();
-                createActive=id; createNonce=nonce; createCallback=callback; createAttempt++;
-            }
-            broadcast(c);
-            java.io.ByteArrayOutputStream bytes=new java.io.ByteArrayOutputStream();
-            java.io.DataOutputStream out=new java.io.DataOutputStream(bytes);
-            out.writeByte(1); out.writeUTF(id); out.writeUTF(epoch); out.writeUTF(nonce); out.writeLong(issued);
-            out.writeByte((int)hour); out.writeByte((int)minute); out.writeUTF(date); out.writeUTF(label);
-            out.writeByte((sound?1:0)|(vibrate?2:0)); out.flush();
-            sendCreate(c,id,node,epoch,CREATE,bytes.toByteArray());
-        } catch(Exception e) {
-            synchronized(PhoneSync.class) {
-                if(!id.isEmpty()&&id.equals(createActive)) { completeCreate(c,id,"unknown",0,0); return; }
-            }
-            MAIN.post(()->callback.onResult("not_sent","",0,0));
-        }
-    }
-    /** Read-only reconciliation; never re-sends the create mutation. */
-    public static void reconcileCreate(Context context,CreateCallback callback) {
-        if(callback==null) return;
-        Context c=context.getApplicationContext(); String id="";
-        try {
-            String node,epoch,nonce=UUID.randomUUID().toString();
-            synchronized(PhoneSync.class) {
-                load(c); JSONObject p=pendingCreate(c);
-                if(p==null||!createActive.isEmpty()) throw new IllegalStateException();
-                id=p.getString("requestId"); node=p.getString("node"); epoch=p.getString("epoch");
-                if(!node.equals(owner)||!node.equals(reachable)||!epoch.equals(snapshot.optString("epoch"))||SystemClock.elapsedRealtime()>=connectedUntil) throw new IllegalStateException();
-                if("created".equals(p.optString("status"))) {
-                    String done=id; long alarm=p.getLong("alarmId"), revision=p.getLong("revision");
-                    MAIN.post(()->callback.onResult("created",done,alarm,revision)); return;
-                }
-                createActive=id; createNonce=nonce; createCallback=callback; createAttempt++;
-            }
-            broadcast(c);
-            java.io.ByteArrayOutputStream bytes=new java.io.ByteArrayOutputStream();
-            java.io.DataOutputStream out=new java.io.DataOutputStream(bytes);
-            out.writeByte(1); out.writeUTF(id); out.writeUTF(epoch); out.writeUTF(nonce); out.writeLong(System.currentTimeMillis()); out.flush();
-            sendCreate(c,id,node,epoch,CREATE_STATUS,bytes.toByteArray());
-        } catch(Exception e) {
-            if(!id.isEmpty()) {
-                synchronized(PhoneSync.class) { if(id.equals(createActive)) { completeCreate(c,id,"unknown",0,0); return; } }
-                String request=id; MAIN.post(()->callback.onResult("unknown",request,0,0));
-            } else MAIN.post(()->callback.onResult("not_sent","",0,0));
-        }
-    }
-    private static void sendCreate(Context c,String id,String node,String epoch,String path,byte[] body) {
-        final long attempt; synchronized(PhoneSync.class) { attempt=createAttempt; }
-        EVENTS.schedule(()->finishCreateAttempt(c,id,attempt),25_000,TimeUnit.MILLISECONDS);
-        SEND.execute(()->{
-            try {
-                if(!node.equals(onePhone(c))) { finishCreateAttempt(c,id,attempt); return; }
-                synchronized(PhoneSync.class) {
-                    if(!id.equals(createActive)||attempt!=createAttempt||!node.equals(owner)||!node.equals(reachable)||
-                        !epoch.equals(snapshot.optString("epoch"))||SystemClock.elapsedRealtime()>=connectedUntil) {
-                        finishCreateAttempt(c,id,attempt); return;
-                    }
-                    Wearable.getMessageClient(c).sendMessage(node,path,body)
-                        .addOnFailureListener(EVENTS,e->finishCreateAttempt(c,id,attempt));
-                }
-            } catch(Exception e) { finishCreateAttempt(c,id,attempt); }
-        });
-    }
-    private static void finishCreateAttempt(Context c,String id,long attempt) {
-        synchronized(PhoneSync.class) {
-            if(attempt!=createAttempt||!id.equals(createActive)) return;
-            completeCreate(c,id,"unknown",0,0);
-        }
-    }
-    private static void completeCreate(Context c,String id,String status,long alarm,long revision) {
-        CreateCallback callback=null;
-        synchronized(PhoneSync.class) {
-            if(id.equals(createActive)) { callback=createCallback; createCallback=null; createActive=""; createNonce=""; }
-        }
-        if(callback!=null) { CreateCallback cb=callback; MAIN.post(()->cb.onResult(status,id,alarm,revision)); }
-        broadcast(c);
-        if("created".equals(status)) startFetch(c,true);
-    }
-    private static void createReply(Context c,String node,byte[] body) {
-        if(body==null||body.length>1024) return;
-        try {
-            JSONObject r=new JSONObject(new String(body,StandardCharsets.UTF_8));
-            String id=r.getString("requestId"), epoch=r.getString("epoch"), nonce=r.getString("nonce"), status=r.getString("status");
-            long alarm=0, revision=0;
-            synchronized(PhoneSync.class) {
-                load(c); JSONObject p=pendingCreate(c);
-                if(p==null||!id.equals(p.optString("requestId"))||!node.equals(p.optString("node"))||
-                    !epoch.equals(p.optString("epoch"))||!node.equals(owner)||!node.equals(reachable)||
-                    !epoch.equals(snapshot.optString("epoch"))||SystemClock.elapsedRealtime()>=connectedUntil) return;
-                if("created".equals(status)) {
-                    if(!(r.opt("alarmId") instanceof Number)||!(r.opt("revision") instanceof Number)) return;
-                    alarm=r.getLong("alarmId"); revision=r.getLong("revision"); if(alarm<1||revision<1) return;
-                    p.put("status","created").put("alarmId",alarm).put("revision",revision);
-                    if(!createPrefs(c).edit().putString("request",p.toString()).commit()) return;
-                } else if(!"unknown".equals(status)) return;
-                else if("created".equals(p.optString("status"))||!id.equals(createActive)||!nonce.equals(createNonce)) return;
-                completeCreate(c,id,status,alarm,revision);
-            }
-        } catch(Exception ignored) { }
-    }
-    /** committed is a durable receipt; capacity/unknown may have applied; not_sent was not dispatched. */
-    public interface MutationCallback { void onResult(String status,String requestId,long alarmId,long revision); }
-    private static SharedPreferences mutationPrefs(Context c) {
-        return c.getApplicationContext().getSharedPreferences("phone-mutation-v1",Context.MODE_PRIVATE);
-    }
-    private static MutationCallback mutationCallback;
-    private static String mutationActive="", mutationNonce="";
-    private static long mutationAttempt;
-    /** Capture once when opening an editor or delete confirmation; persist this token across recreation. */
-    public static synchronized JSONObject captureMutationTarget(Context context,long alarmId) {
-        try {
-            Context c=context.getApplicationContext(); load(c);
-            if(alarmId<1||owner.isEmpty()||!owner.equals(reachable)||SystemClock.elapsedRealtime()>=connectedUntil) return null;
-            JSONArray rows=snapshot.getJSONArray("alarms"); JSONObject row=null;
-            for(int i=0;i<rows.length();i++) if(rows.getJSONObject(i).optLong("id")==alarmId) { row=rows.getJSONObject(i); break; }
-            String epoch=snapshot.getString("epoch"); long revision=snapshot.getLong("revision");
-            if(row==null||revision<0||!epoch.matches("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")) return null;
-            return new JSONObject().put("node",owner).put("epoch",epoch).put("revision",revision)
-                .put("alarmId",alarmId).put("requestId",UUID.randomUUID().toString()).put("alarm",new JSONObject(row.toString()));
-        } catch(Exception e) { return null; }
-    }
-    /** Durable barrier, including submitted patch; null means none. Never treat unknown as rejection. */
-    public static synchronized JSONObject pendingMutation(Context context) {
-        try { String s=mutationPrefs(context).getString("request",""); return s.isEmpty()?null:new JSONObject(s); }
-        catch(Exception e) { throw new IllegalStateException("Unreadable mutation state",e); }
-    }
-    /** Explicit UI confirmation required for unknown: it may already have changed/deleted the phone alarm. */
-    public static synchronized boolean forgetMutation(Context context,String requestId) {
-        JSONObject p=pendingMutation(context);
-        if(p==null||!requestId.equals(p.optString("requestId"))||!mutationActive.isEmpty()) return false;
-        boolean removed=mutationPrefs(context).edit().remove("request").commit();
-        if(removed) broadcast(context.getApplicationContext());
-        return removed;
-    }
-    /** Patch only supplied fields; never retry the write after uncertain dispatch. */
-    public static void editAlarm(Context context,JSONObject target,JSONObject patch,MutationCallback callback) {
-        mutate(context,target,"edit",patch,callback);
-    }
-    public static void deleteAlarm(Context context,JSONObject target,MutationCallback callback) {
-        mutate(context,target,"delete",null,callback);
-    }
-    private static void mutate(Context context,JSONObject target,String op,JSONObject input,MutationCallback callback) {
-        if(callback==null) return;
-        Context c=context.getApplicationContext(); String id=""; boolean armed=false;
-        try {
-            if(target==null) throw new IllegalArgumentException();
-            id=target.getString("requestId"); String node=target.getString("node"), epoch=target.getString("epoch");
-            String uuid="[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
-            if(!id.matches(uuid)||!epoch.matches(uuid)||node.isEmpty()||node.length()>256||
-                !(target.opt("alarmId") instanceof Number)||!(target.opt("revision") instanceof Number)) throw new IllegalArgumentException();
-            long alarm=new java.math.BigDecimal(target.get("alarmId").toString()).longValueExact();
-            long revision=new java.math.BigDecimal(target.get("revision").toString()).longValueExact();
-            if(alarm<1||revision<0) throw new IllegalArgumentException();
-            JSONObject patch=null;
-            if("edit".equals(op)) { AlarmStore.validateWearPatch(input); patch=new JSONObject(input.toString()); }
-            else if(!"delete".equals(op)||input!=null) throw new IllegalArgumentException();
-            String nonce=UUID.randomUUID().toString(); long issued=System.currentTimeMillis();
-            java.io.ByteArrayOutputStream bytes=new java.io.ByteArrayOutputStream();
-            java.io.DataOutputStream out=new java.io.DataOutputStream(bytes);
-            out.writeByte(1); out.writeUTF(id); out.writeUTF(epoch); out.writeUTF(nonce); out.writeLong(issued);
-            out.writeByte("edit".equals(op)?1:2); out.writeLong(alarm); out.writeLong(revision);
-            if(patch!=null) out.writeUTF(patch.toString()); out.flush();
-            byte[] body=bytes.toByteArray(); if(body.length>8192) throw new IllegalArgumentException();
-            synchronized(PhoneSync.class) {
-                load(c);
-                if(pendingMutation(c)!=null||!mutationActive.isEmpty()||!node.equals(owner)||!node.equals(reachable)||
-                    !epoch.equals(snapshot.optString("epoch"))||snapshot.optLong("revision",-1)!=revision||SystemClock.elapsedRealtime()>=connectedUntil)
-                    throw new IllegalStateException();
-                JSONObject record=new JSONObject().put("requestId",id).put("node",node).put("epoch",epoch)
-                    .put("op",op).put("alarmId",alarm).put("baseRevision",revision).put("status","unknown");
-                if(patch!=null) record.put("patch",patch);
-                if(!mutationPrefs(c).edit().putString("request",record.toString()).commit()) throw new IllegalStateException();
-                mutationActive=id; mutationNonce=nonce; mutationCallback=callback; mutationAttempt++; armed=true;
-            }
-            broadcast(c);
-            sendMutation(c,id,node,epoch,MUTATE,body);
-        } catch(Exception e) {
-            synchronized(PhoneSync.class) { if(armed&&id.equals(mutationActive)) { completeMutation(c,id,"unknown",0,0); return; } }
-            String request=id; boolean exists;
-            synchronized(PhoneSync.class) {
-                JSONObject p=pendingMutation(c); exists=false;
-                if(p!=null&&request.equals(p.optString("requestId"))&&target!=null) {
-                    try {
-                        long alarm=target.getLong("alarmId"), revision=target.getLong("revision");
-                        String attempted=AlarmStore.wearMutationFingerprint(op,alarm,revision,"edit".equals(op)?input:null);
-                        String recorded=AlarmStore.wearMutationFingerprint(p.getString("op"),p.getLong("alarmId"),
-                            p.getLong("baseRevision"),p.optJSONObject("patch"));
-                        exists=target.getString("node").equals(p.getString("node"))&&
-                            target.getString("epoch").equals(p.getString("epoch"))&&attempted.equals(recorded);
-                    } catch(Exception ignored) { exists=false; }
-                }
-            }
-            String result=exists?"unknown":"not_sent"; MAIN.post(()->callback.onResult(result,request,0,0));
-        }
-    }
-    /** Read-only receipt lookup; absent is unknown, not a rejection. */
-    public static void reconcileMutation(Context context,MutationCallback callback) {
-        if(callback==null) return;
-        Context c=context.getApplicationContext(); String id=""; boolean armed=false;
-        try {
-            String node,epoch,nonce=UUID.randomUUID().toString();
-            synchronized(PhoneSync.class) {
-                load(c); JSONObject p=pendingMutation(c);
-                if(p==null) throw new IllegalStateException();
-                id=p.getString("requestId"); node=p.getString("node"); epoch=p.getString("epoch");
-                if(!mutationActive.isEmpty()) throw new IllegalStateException();
-                if("committed".equals(p.optString("status"))) {
-                    String done=id; long alarm=p.getLong("alarmId"), revision=p.getLong("revision");
-                    MAIN.post(()->callback.onResult("committed",done,alarm,revision)); return;
-                }
-
-                if(!node.equals(owner)||!node.equals(reachable)||!epoch.equals(snapshot.optString("epoch"))||SystemClock.elapsedRealtime()>=connectedUntil) throw new IllegalStateException();
-                mutationActive=id; mutationNonce=nonce; mutationCallback=callback; mutationAttempt++; armed=true;
-            }
-            broadcast(c);
-            java.io.ByteArrayOutputStream bytes=new java.io.ByteArrayOutputStream();
-            java.io.DataOutputStream out=new java.io.DataOutputStream(bytes);
-            out.writeByte(1); out.writeUTF(id); out.writeUTF(epoch); out.writeUTF(nonce); out.writeLong(System.currentTimeMillis()); out.flush();
-            sendMutation(c,id,node,epoch,MUTATE_STATUS,bytes.toByteArray());
-        } catch(Exception e) {
-            synchronized(PhoneSync.class) { if(armed&&id.equals(mutationActive)) { completeMutation(c,id,"unknown",0,0); return; } }
-            String request=id; MAIN.post(()->callback.onResult(request.isEmpty()?"not_sent":"unknown",request,0,0));
-        }
-    }
-    private static void sendMutation(Context c,String id,String node,String epoch,String path,byte[] body) {
-        final long attempt; synchronized(PhoneSync.class) { attempt=mutationAttempt; }
-        EVENTS.schedule(()->finishMutationAttempt(c,id,attempt),25_000,TimeUnit.MILLISECONDS);
-        SEND.execute(()->{
-            try {
-                if(!node.equals(onePhone(c))) { finishMutationAttempt(c,id,attempt); return; }
-                synchronized(PhoneSync.class) {
-                    if(!id.equals(mutationActive)||attempt!=mutationAttempt||!node.equals(owner)||!node.equals(reachable)||
-                        !epoch.equals(snapshot.optString("epoch"))||SystemClock.elapsedRealtime()>=connectedUntil) {
-                        finishMutationAttempt(c,id,attempt); return;
-                    }
-                    Wearable.getMessageClient(c).sendMessage(node,path,body).addOnFailureListener(EVENTS,e->finishMutationAttempt(c,id,attempt));
-                }
-            } catch(Exception e) { finishMutationAttempt(c,id,attempt); }
-        });
-    }
-    private static void finishMutationAttempt(Context c,String id,long attempt) {
-        synchronized(PhoneSync.class) {
-            if(attempt==mutationAttempt&&id.equals(mutationActive)) completeMutation(c,id,"unknown",0,0);
-        }
-    }
-    private static void completeMutation(Context c,String id,String status,long alarm,long revision) {
-        MutationCallback cb=null;
-        synchronized(PhoneSync.class) {
-            if(id.equals(mutationActive)) { cb=mutationCallback; mutationCallback=null; mutationActive=""; mutationNonce=""; }
-        }
-        if(cb!=null) { MutationCallback result=cb; MAIN.post(()->result.onResult(status,id,alarm,revision)); }
-        broadcast(c); if("committed".equals(status)) startFetch(c,true);
-    }
-    private static void mutationReply(Context c,String node,byte[] body) {
-        if(body==null||body.length>1024) return;
-        try {
-            JSONObject r=new JSONObject(new String(body,StandardCharsets.UTF_8));
-            String id=r.getString("requestId"), epoch=r.getString("epoch"), nonce=r.getString("nonce"), status=r.getString("status");
-            synchronized(PhoneSync.class) {
-                load(c); JSONObject p=pendingMutation(c);
-                if(p==null||!id.equals(p.optString("requestId"))||!node.equals(p.optString("node"))||
-                    !epoch.equals(p.optString("epoch"))||!node.equals(owner)||!epoch.equals(snapshot.optString("epoch"))) return;
-                long alarm=0, revision=0;
-                if("committed".equals(status)) {
-                    if(!(r.opt("alarmId") instanceof Number)||!(r.opt("revision") instanceof Number)||!r.getString("op").equals(p.getString("op"))) return;
-                    alarm=r.getLong("alarmId"); revision=r.getLong("revision");
-                    if(alarm!=p.getLong("alarmId")||revision<=p.getLong("baseRevision")||
-                        !r.getString("fingerprint").equals(AlarmStore.wearMutationFingerprint(p.getString("op"),alarm,p.getLong("baseRevision"),p.optJSONObject("patch")))) return;
-                    p.put("status","committed").put("revision",revision);
-                    if(!mutationPrefs(c).edit().putString("request",p.toString()).commit()) return;
-                } else if("capacity".equals(status)) {
-                    if("committed".equals(p.optString("status"))||!id.equals(mutationActive)||!nonce.equals(mutationNonce)) return;
-                    // This delivery did not commit, but a delayed replay could still
-                    // commit if space changes; retain the uncertainty barrier.
-                    p.put("status","capacity");
-                    if(!mutationPrefs(c).edit().putString("request",p.toString()).commit()) return;
-                } else if(!"unknown".equals(status)||"committed".equals(p.optString("status"))||
-                        !id.equals(mutationActive)||!nonce.equals(mutationNonce)) return;
-                completeMutation(c,id,status,alarm,revision);
-            }
-        } catch(Exception ignored) { }
-    }
+    public static synchronized JSONObject pendingCreate(Context context) { return PhoneSyncMutation.pendingCreate(context); }
+    public static synchronized boolean forgetCreate(Context context, String requestId) { return PhoneSyncMutation.forgetCreate(context, requestId); }
+    public static void createAlarm(Context context, JSONObject input, CreateCallback callback) { PhoneSyncMutation.createAlarm(context, input, callback); }
+    public static void reconcileCreate(Context context, CreateCallback callback) { PhoneSyncMutation.reconcileCreate(context, callback); }
+    public static synchronized JSONObject captureMutationTarget(Context context,long alarmId) { return PhoneSyncMutation.captureMutationTarget(context, alarmId); }
+    public static synchronized JSONObject pendingMutation(Context context) { return PhoneSyncMutation.pendingMutation(context); }
+    public static synchronized boolean forgetMutation(Context context, String requestId) { return PhoneSyncMutation.forgetMutation(context, requestId); }
+    public static void editAlarm(Context context, JSONObject target, JSONObject patch, MutationCallback callback) { PhoneSyncMutation.editAlarm(context, target, patch, callback); }
+    public static void deleteAlarm(Context context, JSONObject target, MutationCallback callback) { PhoneSyncMutation.deleteAlarm(context, target, callback); }
+    public static void reconcileMutation(Context context, MutationCallback callback) { PhoneSyncMutation.reconcileMutation(context, callback); }
     static void reply(Context context,String node,String path,byte[] body) {
-        if(SnoozeProtocol.REPLY.equals(path)) { WatchSnooze.reply(context.getApplicationContext(),node,body); return; }
-        if(GenericDismissProtocol.REPLY.equals(path)) { PhoneDismissalJob.reply(context.getApplicationContext(),node,body); return; }
-        if(CREATE_REPLY.equals(path)) { createReply(context.getApplicationContext(),node,body); return; }
-        if(MUTATE_REPLY.equals(path)) { mutationReply(context.getApplicationContext(),node,body); return; }
-        if(!REPLY.equals(path)||body==null||body.length>1024) return;
+        if(!CompanionProtocol.COMMAND_PATH.equals(path)||node==null||node.isEmpty()) return;
         try {
-            JSONObject result=new JSONObject(new String(body,StandardCharsets.UTF_8));
-            String id=result.getString("requestId"); boolean ok=result.getBoolean("ok");
+            CompanionProtocol.Message message=CompanionProtocol.decode(body);
+            if(CompanionProtocol.PHONE_DISMISSED.equals(message.operation)) {
+                if(!message.reply()) phoneDismissed(context.getApplicationContext(),node,message);
+                return;
+            }
+            if(!message.reply()) return;
+            switch(message.operation) {
+                case CompanionProtocol.SNOOZE, CompanionProtocol.SNOOZE_STATUS ->
+                    WatchSnooze.reply(context.getApplicationContext(),node,message);
+                case CompanionProtocol.DISMISS_ALL ->
+                    PhoneDismissalJob.reply(context.getApplicationContext(),node,message);
+                case CompanionProtocol.CREATE, CompanionProtocol.CREATE_STATUS ->
+                    PhoneSyncMutation.createReply(context.getApplicationContext(),node,message);
+                case CompanionProtocol.MUTATE, CompanionProtocol.MUTATE_STATUS ->
+                    PhoneSyncMutation.mutationReply(context.getApplicationContext(),node,message);
+                case CompanionProtocol.COMMAND -> commandReply(context.getApplicationContext(),node,message);
+                default -> { }
+            }
+        } catch(Exception ignored) { }
+    }
+    private static void commandReply(Context c,String node,CompanionProtocol.Message message) {
+        try {
+            JSONObject result=message.result; String id=message.requestId; boolean ok=result.getBoolean("ok");
             synchronized(PhoneSync.class) {
                 if(pending==null||!pending.node.equals(node)||!pending.id.equals(id)) return;
-                if(!pending.epoch.equals(result.optString("epoch"))||!node.equals(owner)||!node.equals(reachable)||!pending.epoch.equals(snapshot.optString("epoch"))||
-                        SystemClock.elapsedRealtime()>=connectedUntil||
-                        (pending.dismiss&&!noNewerSession(snapshot,pending.alarm,pending.token))) ok=false;
-                if(!ok&&pending.dismiss) { startFetch(context.getApplicationContext(),true); return; }
-                long committedRevision = ok ? commandRevision(result,pending.baseRevision) : -1;
-                finish(context.getApplicationContext(),id,ok,ok?"Phone alarm updated":"Phone change not confirmed; refresh on watch",committedRevision);
+                if(!pending.epoch.equals(message.epoch)||!node.equals(owner)||!node.equals(reachable)||
+                        !pending.epoch.equals(snapshot.optString("epoch"))||SystemClock.elapsedRealtime()>=connectedUntil||
+                        (pending.dismiss&&(!message.identity.has("sessionToken")||
+                            !pending.token.equals(message.sessionToken())||!pending.occurrence.equals(message.occurrenceId())||
+                            pending.alarm!=message.alarmId()||!PhoneSyncOccurrence.noNewerSession(snapshot,pending.alarm,pending.token)))) ok=false;
+                if(!ok&&pending.dismiss) { startFetch(c,true); return; }
+                long committedRevision=ok?commandRevision(result,pending.baseRevision):-1;
+                finish(c,id,ok,ok?"Phone alarm updated":"Phone change not confirmed; refresh on watch",committedRevision);
             }
+        } catch(Exception ignored) { }
+    }
+    private static void phoneDismissed(Context c,String node,CompanionProtocol.Message message) {
+        try {
+            long now=System.currentTimeMillis();
+            long dismissedAt=CompanionProtocol.integer(message.payload,"dismissedAt");
+            String epoch=message.epoch, token=message.sessionToken(), occurrence=message.occurrenceId();
+            long id=message.alarmId();
+            if(message.payload.length()!=1||!node.equals(message.owner)||dismissedAt<now-30_000||dismissedAt>now+5_000||message.identity.length()!=3) return;
+            synchronized(PhoneSync.class) {
+                load(c);
+                if(!node.equals(owner)||!epoch.equals(snapshot.optString("epoch"))) return;
+            }
+            boolean fallbackChanged=false, mirrorChanged=false;
+            try { fallbackChanged=AlarmStore.acceptPhoneDismissal(c,node,epoch,id,occurrence); }
+            catch(Exception failure) { android.util.Log.w("PhoneSync","Dismissal fallback cleanup failed",failure); }
+            try { mirrorChanged=PhoneMirror.phoneDismissed(c,id,token,occurrence); }
+            catch(RuntimeException failure) { android.util.Log.w("PhoneSync","Dismissal mirror cleanup failed",failure); }
+            if(fallbackChanged) {
+                try { AlarmStore.refreshService(c); }
+                catch(RuntimeException failure) { android.util.Log.w("PhoneSync","Dismissal service refresh failed",failure); }
+            }
+            if(fallbackChanged||mirrorChanged) {
+                PhoneMirror.refresh(c); ComplicationUpdateJob.changed(c,false);
+            }
+            requestSnapshot(c);
         } catch(Exception ignored) { }
     }
     static long commandRevision(JSONObject result,long baseRevision) {
@@ -944,87 +571,13 @@ public final class PhoneSync {
                 SharedPreferences cp=commandPrefs(c); JSONObject b=new JSONObject(cp.getString("barrier","{}"));
                 if(id.equals(b.optString("id")) && committedRevision>=b.optLong("revision",Long.MAX_VALUE)) {
                     b.put("ack",true).put("committedRevision",committedRevision);
-                    if(cp.edit().putString("barrier",b.toString()).commit()) coverCommand(c,snapshot);
+                    if(cp.edit().putInt("schemaVersion",CACHE_SCHEMA).putString("barrier",b.toString()).commit()) coverCommand(c,snapshot);
                 }
             } catch(Exception ignored) { }
         }
         MAIN.post(()->callback.onResult(ok,message,committedRevision));
         broadcast(c);
         startFetch(c,true);
-    }
-    static synchronized JSONObject snoozeTemplate(Context c,JSONObject mirror) throws Exception {
-        load(c); JSONObject template=new JSONObject(mirror.toString());
-        JSONObject saved=AlarmStore.find(snapshot.getJSONArray("alarms"),mirror.getLong("id"));
-        if(saved!=null) for(String k:new String[]{"label","sound","vibrate","vibrationPattern","snoozeEnabled","snoozeMinutes","snoozeCount"})
-            if(saved.has(k)) template.put(k,saved.get(k));
-        // Older mirrors may omit the count, but an exact published lineage can establish it.
-        if(!template.has("snoozeUsed")&&saved!=null) {
-            JSONArray lineage=saved.optJSONArray("snoozeLineage");
-            if(lineage!=null) for(int i=0;i<lineage.length();i++) {
-                JSONObject transition=lineage.getJSONObject(i);
-                if(mirror.optString("occurrenceId").equals(transition.optString("nextOccurrenceId"))) template.put("snoozeUsed",transition.getInt("snoozeUsed"));
-            }
-        }
-        if(!template.has("snoozeUsed")) {
-            JSONObject known=AlarmStore.mirrorSnoozeTemplate(c,mirrorIdentity(c,mirror.getLong("id"),mirror.getString("token")),template);
-            if(known!=null) template=known;
-        }
-        return template;
-    }
-    /** Exact accepted owner/epoch/occurrence join, never an ID/time guess. */
-    static synchronized JSONObject snoozeIdentity(Context c,JSONObject local,boolean mirror) throws Exception {
-        load(c);
-        JSONObject origin;
-        if(mirror) {
-            origin=mirrorIdentity(c,local.getLong("id"),local.getString("token"));
-            if(origin==null) return null;
-            origin.put("mirrorToken",origin.getString("token"));
-        } else {
-            JSONObject live=local.getJSONObject("_active");
-            origin=new JSONObject().put("node",local.getString("_phoneNode")).put("epoch",local.getString("_phoneEpoch"))
-                .put("id",local.getLong("_phoneId")).put("occurrenceId",live.optString("occurrenceId")).put("token","");
-        }
-        if(!origin.optString("node").equals(owner)||!origin.optString("epoch").equals(snapshot.optString("epoch"))) { origin.put("token",""); return origin; }
-        JSONArray active=snapshot.optJSONArray("active"); JSONObject match=null;
-        if(active!=null) for(int i=0;i<active.length();i++) {
-            JSONObject a=active.getJSONObject(i);
-            if(a.optLong("id")==origin.optLong("id")&&SnoozeProtocol.uuid(origin.optString("occurrenceId"))
-                &&origin.getString("occurrenceId").equals(a.optString("occurrenceId"))&&a.optLong("expiresAt")>System.currentTimeMillis()) {
-                if(match!=null) { origin.put("token",""); return origin; } match=a;
-            }
-        }
-        if(match!=null) origin.put("mirrorToken",match.getString("token"));
-        origin.put("token",match==null||snapshot.optInt("snoozeProtocol")!=2?"":match.getString("token")); return origin;
-    }
-    /** Background-only; no store/UI/identity lock held across transport. No write retries. */
-    static void sendSnooze(Context c,JSONObject record,boolean status) throws Exception {
-        JSONObject request=record.getJSONObject("request"); String node=record.getString("node");
-        synchronized(PhoneSync.class) {
-            load(c);
-            if(!node.equals(owner)||!request.getString("epoch").equals(snapshot.optString("epoch"))
-                ||snapshot.optInt("snoozeProtocol")!=2) throw new IllegalStateException("Phone ownership unverified");
-        }
-        if(!node.equals(onePhone(c))) throw new IllegalStateException("Phone unavailable");
-        synchronized(PhoneSync.class) {
-            if(!node.equals(owner)||!request.getString("epoch").equals(snapshot.optString("epoch"))) throw new IllegalStateException("Phone changed");
-        }
-        if(!status) {
-            boolean pending=false; JSONArray requests=AlarmStore.watchSnoozeRequests(c);
-            for(int i=0;i<requests.length();i++) {
-                JSONObject current=requests.getJSONObject(i);
-                if(record.getString("requestId").equals(current.optString("requestId"))&&"pending".equals(current.optString("state"))&&!current.has("receipt")) pending=true;
-            }
-            if(!pending) throw new IllegalStateException("Snooze already resolved locally");
-            if(record.optLong("localId")>0&&AlarmStore.active(c,record.optLong("localId"),record.optString("localToken"))==null)
-                throw new IllegalStateException("Watch occurrence changed");
-            if(record.optLong("localId")==0&&PhoneMirror.current(c,record.optLong("phoneId"),record.optString("localToken"))==null)
-                throw new IllegalStateException("Mirror occurrence changed");
-        }
-        Tasks.await(Wearable.getMessageClient(c).sendMessage(node,status?SnoozeProtocol.STATUS:SnoozeProtocol.REQUEST,
-            request.toString().getBytes(StandardCharsets.UTF_8)),3,TimeUnit.SECONDS);
-    }
-    static synchronized boolean fallbackOwner(Context c,String node,String epoch) {
-        load(c); return node.equals(owner)&&epoch.equals(snapshot.optString("epoch"));
     }
     private PhoneSync() { }
 }

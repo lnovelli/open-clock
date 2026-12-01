@@ -1,5 +1,7 @@
 package com.openclock;
 
+import com.openclock.companion.CompanionProtocol;
+
 import android.app.job.JobInfo;
 import android.app.job.JobParameters;
 import android.app.job.JobScheduler;
@@ -16,7 +18,7 @@ import java.util.concurrent.Executors;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-/** Best-effort immediate dispatch plus persisted recovery; never drains the legacy occurrence queue. */
+/** Best-effort v3 dispatch plus persisted recovery for the documented broad dismissal. */
 public final class PhoneDismissalJob extends JobService {
     private static final int JOB=0x4f4359;
     private static final java.util.concurrent.ExecutorService worker=Executors.newSingleThreadExecutor();
@@ -92,27 +94,32 @@ public final class PhoneDismissalJob extends JobService {
         try {
             // Every discovery, including no network or multiple phones, consumes an attempt.
             CapabilityInfo info=Tasks.await(Wearable.getCapabilityClient(c)
-                .getCapability("openclock_phone_v1",CapabilityClient.FILTER_REACHABLE),1,TimeUnit.SECONDS);
+                .getCapability(CompanionProtocol.PHONE_CAPABILITY,CapabilityClient.FILTER_REACHABLE),1,TimeUnit.SECONDS);
             if(info.getNodes().size()!=1) return false;
             String node=info.getNodes().iterator().next().getId();
             String req=item.getString("requestId");
             if(node==null||node.isEmpty()||node.length()>256) return false;
             synchronized(deliveryLock) {
                 if(!AlarmStore.bindGenericNode(c,req,node)) return false;
-                Wearable.getMessageClient(c).sendMessage(node,GenericDismissProtocol.REQUEST,
-                    GenericDismissProtocol.encode(req,item.getLong("createdAt"),item.getLong("expiresAt"),null));
+                String epoch=PhoneSync.acceptedEpoch(c,node);
+                if(!CompanionProtocol.uuid(epoch)) return false;
+                CompanionProtocol.Message message=CompanionProtocol.request(CompanionProtocol.DISMISS_ALL,
+                    req,node,epoch,item.getLong("createdAt"),item.getLong("expiresAt"),
+                    new JSONObject(),new JSONObject());
+                Wearable.getMessageClient(c).sendMessage(node,CompanionProtocol.COMMAND_PATH,
+                    CompanionProtocol.encode(message));
             }
             return true;
         } catch(Exception ignored) { /* One attempt consumed, including discovery/transport failure. */ }
         return false;
     }
-    static void reply(Context c,String node,byte[] body) {
+    static void reply(Context c,String node,CompanionProtocol.Message message) {
         if(node==null||node.isEmpty()||node.length()>256) return;
         try {
-            GenericDismissProtocol r=GenericDismissProtocol.parse(body,true);
-            if(r.ok) {
+            if(!node.equals(message.owner)||!message.epoch.equals(PhoneSync.acceptedEpoch(c,node))) return;
+            if(message.result.getBoolean("ok")) {
                 synchronized(deliveryLock) {
-                    AlarmStore.acknowledgeGenericDismissal(c,node,r.id,r.created,r.expires);
+                    AlarmStore.acknowledgeGenericDismissal(c,node,message.requestId,message.issuedAt,message.expiresAt);
                 }
                 PhoneSync.requestSnapshot(c);
             }
