@@ -14,9 +14,9 @@ An alarm-focused Java Android app with a local alarm list, dated one-shots, week
 
 5. First verify a near-future alarm while unlocked and locked, including snooze and dismiss. Keep a separate trusted alarm for important commitments until you have verified this build on your phone.
 
-In both alarm lists, icons beside the time show which saved sound and vibration settings are on; neither icon appears when both are off. They do not guarantee that an alert will be audible or felt. Changing an hour or minute in the time picker requests a small haptic tick, subject to device and system haptic settings.
+In both alarm lists, icons beside the time show which saved sound and vibration settings are on; neither icon appears when both are off. They do not guarantee that an alert will be audible or felt. Changing an hour or minute in the time picker requests a small haptic tick, subject to device and system haptic settings. Confirmation messages use a relative duration for triggers within 24 hours, or the time and date for later triggers. Phone confirmations also show sound, vibration and any selected named time zone; watch confirmations show timing only.
 
-A compatible external app can create a **fixed instant** alarm. Requested instants are rounded **up to the next exact minute**, and the interface never displays milliseconds. The committed instant is shown explicitly in **UTC**; changing the phone's time zone does not move it. You can change its settings on the phone without changing its schedule or re-enabling it. Use the list switch to disable it or re-enable a still-future alarm that has not rung; the instant itself cannot be edited. See [fixed-instant create](#fixed-instant-create-v1) for how this differs from an ordinary dated alarm and for delivery limitations.
+External clients create editable wall-clock alarms; with the default device time zone, they follow travel. Relative targets are rounded up to the next minute before being converted to phone-local time. The retired fixed-instant API no longer creates alarms; old fixed records, if any, remain available for recovery.
 
 ### Do Not Disturb and screen orientation
 
@@ -178,21 +178,15 @@ On the phone, an existing alarm's editor and long-press menu offer **Advanced de
 
 Schema 3 uses neutral `alarms.json`, access and companion-cache names and does not migrate or reinterpret predecessor files. Every current native alarm and independent watch branch receives a random UUIDv4 and revision 1 at creation. V3 phone snapshots carry the source UUID; a phone fallback keeps that UUID plus its separate local numeric scheduler ID. Predecessor phone snapshot UUIDs, receipts and snooze markers are not loaded. Identity and receipts live with the alarm journal in device-protected no-backup storage; uninstall/data clearing loses them. Recreate alarms after updating, review **Apps & access**, and keep a trusted backup until the new schedules are verified.
 
-### Fixed-instant create (v1)
+### Editable relative alarms
 
-Probe with the authorized read-only `{"op":"alarms.v2.absolute.capabilities"}`. It accepts only `op` and returns `{"ok":true,"version":1}` for this extension. `alarms.v2.capabilities` still returns version 2 and does **not** prove fixed-instant support. On unsupported, missing, or invalid capability replies, do not send a mutation or convert the instant to a local time. No fallback to wall-clock create or `triggerNow`.
+`alarms.v2.wall.capabilities` accepts only `op` and returns `{"ok":true,"version":1}`. Clients can use it to identify providers that have retired fixed-instant creation. Create an ordinary dated one-shot with `alarms.v2.create`; omitting `timeZone` makes it follow the device time zone. The Hermes bridge can convert a minute-aligned target to the receiving phone's local date and time, rejecting ambiguous DST overlaps. A change of device time zone can move its future instant. Never retry an uncertain create.
 
-Send `{"op":"alarms.v2.createAbsolute","alarmUuid":"…","operationId":"…","issuedAt":…, "expiresAt":…, "targetAt":…, "alarm":{"label":"…"}}`, substituting canonical random UUIDv4 strings and integer epoch milliseconds for the placeholders. `targetAt` is the desired UTC instant as a JSON **integer** epoch-ms value (`1` through `253402300799999` inclusive, the last millisecond of UTC year 9999). Open Clock always rounds it **up to the next exact UTC minute** before registration (`12:34:00.000` stays unchanged; later milliseconds within that minute become `12:35:00.000`). The rounded target must still be strictly in the future on the phone immediately before the atomic commit; a passed rounded target yields `TARGET_NOT_FUTURE`, not an immediate or next-day alarm. There is no app-imposed minimum delay beyond that minute boundary, but a short lead time can expire before commit. `alarm` is optional (empty object also allowed) and accepts only `label`, `sound`, `vibrate`, `vibrationPattern`, `snoozeEnabled`, `snoozeMinutes`, `snoozeCount`, and `groupId`, with the normal defaults. It is always an enabled one-shot. `hour`, `minute`, `date`, `days`, `timeZone`, `enabled`, and nested `targetAt` are rejected on this create. Optional envelope-level `origin` has the normal v2 rules. No other fields are accepted.
-
-Success is the normal `{"ok":true,"operationId":"…","alarm":{…}}` receipt: `alarm.uuid` matches `alarmUuid`, the store generates a positive numeric `id`, and `revision` starts at 1. `targetAt` and `nextTriggerAt` both equal the **rounded committed instant**, `enabled` is true, `days` is empty, `snoozedUntil` is 0 and `schedulingError` is null. The provider passes the rounded future integer timestamp to Android's `setAlarmClock` and verifies the atomic alarm/receipt write before acknowledging. It cannot certify exact physical delivery, notification display, sound, vibration, or a future permission state. Android may defer delivery, including for short lead times. This is a UTC instant scheduled against the phone's real-time clock, **not** a monotonic timer immune to incorrect system time or manual/NTP clock changes. The existing due/late catch-up and missed-alarm policies still apply.
-
-`alarms.v2.get` and `.list` also return `targetAt` for fixed alarms only; `hour`, `minute`, and `date` in those rows are **UTC display projections**, not local wall-clock input. Render the instant from `targetAt` (or actual committed `nextTriggerAt` for upcoming delivery); never reconstruct it from the projection. `targetAt` stays unchanged through disable, snooze, dismiss, reboot and timezone changes. A later `get` may report a different `nextTriggerAt` for a snooze, or zero when no trigger is recorded, and reports current scheduling problems. `alarms.v2.update` supports the normal revision-checked settings and enabled-state edits but rejects `hour`, `minute`, `date`, `days`, `timeZone`, or `targetAt` in a fixed alarm's patch. Delete uses the existing CAS contract. Do not downgrade a phone after storing fixed alarms: older phone code cannot interpret the schedule type. Companion apps need matching support for fixed alarms; existing wall-clock alarms are unchanged.
-
-Use the **same v2 journal and uncertainty rules**: validate request-bound IDs and integer fields, then compare `targetAt`/`nextTriggerAt` to the documented minute-rounded target, enabled state and error-free acknowledgement. Use `alarms.v2.status` by `operationId` and `alarms.v2.get` by `alarmUuid` for read-only reconciliation if needed. Status is a historical receipt, not the current schedule; `UNKNOWN`, disconnection or a malformed reply is not proof of failure. Never automatically repeat an uncertain create or replace it with a new operation ID. A committed response is evidence of the provider's recorded scheduling, not of ringing.
+The former `alarms.v2.createAbsolute` and `alarms.v2.absolute.capabilities` operations return `UNKNOWN_OPERATION`. Historical fixed rows and receipts remain readable for recovery; no new fixed-instant alarm can be created through this API.
 
 ### Alarm schema
 
-The create defaults below describe wall-clock alarms; fixed-instant creation uses the restricted options above.
+The create defaults below describe wall-clock alarms.
 
 | Field | Type / API validation | Create default |
 | --- | --- | --- |
@@ -246,9 +240,8 @@ Clients should branch on `ok` and `error.code`, not human-readable messages. Err
 | `ACCESS_BUSY` | Another Binder request is admitted; this request was not dispatched. Retry later |
 | `UNKNOWN_OPERATION` | `op` is a string but not a supported operation |
 | `INVALID_ARGUMENT` | Malformed/missing JSON, invalid shape/type/range, unknown field, missing required value, incompatible recurrence, or backend validation rejection |
-| `TARGET_NOT_FUTURE` | A fixed-instant create's target passed before commit; no replacement time was chosen |
 | `NOT_FOUND` | Referenced alarm/group ID does not exist |
-| `PERMISSION_DENIED` | Android denied an operation or scheduling access was unavailable during fixed-instant creation |
+| `PERMISSION_DENIED` | Android denied an operation or scheduling access was unavailable |
 | `STORAGE_ERROR` | Storage raised an `IOException`, or a store read wrapped an I/O/JSON-decoding failure in `IllegalStateException`; no empty-store or pretend-success fallback |
 | `INTERNAL_ERROR` | Another operation failure; read back state before retrying |
 | `RESULT_TOO_LARGE` | Serialized result exceeds 200,000 UTF-16 characters; v2 lists have bounded pages |

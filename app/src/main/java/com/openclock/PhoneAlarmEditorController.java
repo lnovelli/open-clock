@@ -379,7 +379,7 @@ final class PhoneAlarmEditorController {
         try {
             long now = System.currentTimeMillis();
             if (AlarmStore.accessProblem(a) == null && hasUpcomingTrigger(alarm, now))
-                message = AlarmConfirmation.message(alarm, now,
+                message = AlarmConfirmation.phoneMessage(alarm, now,
                         java.time.ZoneId.systemDefault(), Locale.getDefault());
         } catch (RuntimeException ignored) { /* Saving already succeeded; don't report it as failed. */ }
         if (message == null) message = "Alarm saved; next trigger unavailable. Check the alarm list.";

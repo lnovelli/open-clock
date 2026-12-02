@@ -31,7 +31,7 @@ final class ExternalAlarmConfirmation {
                     long now = System.currentTimeMillis();
                     String text = null;
                     if (!schedulingError && AlarmStore.accessProblem(app) == null)
-                        text = AlarmConfirmation.message(saved, now, ZoneId.systemDefault(), Locale.getDefault());
+                        text = AlarmConfirmation.phoneMessage(saved, now, ZoneId.systemDefault(), Locale.getDefault());
                     if (text == null) text = "Alarm saved; next trigger unavailable. Check the alarm list.";
                     // Text toasts are supported from the background; custom views are not.
                     Toast.makeText(app, text, Toast.LENGTH_LONG).show();

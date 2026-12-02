@@ -126,7 +126,9 @@ final class AlarmV2 {
         if(!Thread.holdsLock(AlarmStore.class)) throw new IllegalStateException("Store lock required");
         String op=r.optString("op"); JSONObject out=new JSONObject().put("ok",true);
         if(op.equals("alarms.v2.capabilities")) { fields(r,"op"); return out.put("version",2); }
-        if(op.equals("alarms.v2.absolute.capabilities")) { fields(r,"op"); return out.put("version",1); }
+        if(op.equals("alarms.v2.wall.capabilities")) { fields(r,"op"); return out.put("version",1); }
+        // Historical receipts remain readable, but new fixed-instant creates are retired.
+        if(op.equals("alarms.v2.absolute.capabilities")||op.equals(CREATE_ABSOLUTE)) throw fail("UNKNOWN_OPERATION");
         if(op.equals("alarms.v2.list")) {
             fields(r,"op","offset","limit");
             long offset=r.has("offset")?integer(r,"offset",0):0, limit=r.has("limit")?integer(r,"limit",1):1;

@@ -94,7 +94,7 @@ final class PhoneGroupEditorController {
                 if (earliest == null || AlarmStore.accessProblem(a) != null)
                     a.toast("Alarms enabled; check the list for scheduling problems");
                 else {
-                    String message = AlarmConfirmation.message(earliest, now,
+                    String message = AlarmConfirmation.phoneMessage(earliest, now,
                             java.time.ZoneId.systemDefault(), Locale.getDefault());
                     Toast.makeText(a, "Group enabled. Next: " + message, Toast.LENGTH_LONG).show();
                 }
