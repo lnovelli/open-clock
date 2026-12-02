@@ -16,7 +16,7 @@ An alarm-focused Java Android app with a local alarm list, dated one-shots, week
 
 In both alarm lists, icons beside the time show which saved sound and vibration settings are on; neither icon appears when both are off. They do not guarantee that an alert will be audible or felt. Changing an hour or minute in the time picker requests a small haptic tick, subject to device and system haptic settings. Confirmation messages use a relative duration for triggers within 24 hours, or the time and date for later triggers. Phone confirmations also show sound, vibration and any selected named time zone; watch confirmations show timing only.
 
-Alarm lists show a name above the time when present, the date or repeat information below it, and any selected named time zone on a separate globe-marked line. On the watch ringing screen, an unnamed alarm is called **Phone Alarm** or **Watch Alarm**; named alarms show their name.
+Alarm lists show a name above the time when present, the date or repeat information below it, and any selected named time zone on a separate globe-marked line. Explicit dates include the weekday, day, month and year. On the watch ringing screen, an unnamed alarm is called **Phone Alarm** or **Watch Alarm**; named alarms show their name.
 
 External clients create editable wall-clock alarms; with the default device time zone, they follow travel. Relative targets are rounded up to the next minute before being converted to phone-local time. Fixed-instant alarms are no longer supported. If an old fixed-instant alarm remains in either device's store, that store is rejected rather than silently converting it; remove or resolve such alarms before upgrading, using a version that supports them. Historical operation receipts remain readable.
 

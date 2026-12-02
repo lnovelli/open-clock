@@ -140,7 +140,7 @@ final class WatchAlarmListController {
         details.addView(timeLine, new LinearLayout.LayoutParams(-2, -2));
         String schedule = schedule(alarm);
         TextView sub = a.text(schedule, 11, a.MUTED, false);
-        sub.setMaxLines(2); details.addView(sub);
+        sub.setMaxLines(3); details.addView(sub);
         String zone = alarm.isNull("timeZone") ? "" : alarm.optString("timeZone", "").trim();
         TextView timeZone = null;
         if (!zone.isEmpty()) {
@@ -347,7 +347,7 @@ final class WatchAlarmListController {
         }
     }
     String schedule(JSONObject a) {
-        if (a.has("date") && !a.isNull("date")) return a.optString("date", "");
+        if (a.has("date") && !a.isNull("date")) return AlarmTimes.displayDate(a.optString("date", ""));
         JSONArray days = a.optJSONArray("days");
         if (days == null || days.length() == 0) return "Once";
         if (days.length() == 7) return "Every day";

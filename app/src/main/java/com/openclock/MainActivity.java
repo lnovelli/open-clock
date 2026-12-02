@@ -554,12 +554,8 @@ public class MainActivity extends Activity {
             for (int i = 1; i <= 7; i++) if (containsDay(days, i)) { if (result.length() > 0) result.append(", "); result.append(names[i]); }
             return result.toString();
         }
-        Calendar when = Calendar.getInstance();
         if (!alarm.isNull("date") && !alarm.optString("date", "").isEmpty()) {
-            try { when.setTime(isoFormat().parse(alarm.optString("date"))); }
-            catch (Exception e) { return "Choose a valid date"; }
-            long trigger=alarm.optLong("nextTriggerAt",0);
-            return (trigger>0?"Once · ":"Date pending · ")+alarm.optString("date");
+            return AlarmTimes.displayDate(alarm.optString("date"));
         }
         long trigger=alarm.optLong("nextTriggerAt",0);
         if(trigger<=0) return "Once · schedule pending";

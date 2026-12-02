@@ -24,6 +24,10 @@ final class AlarmTimes {
         if(date.getYear()<1) throw new IllegalArgumentException("Date year must be between 0001 and 9999");
         return date;
     }
+    static String displayDate(String value) {
+        try { return parseDate(value).format(DateTimeFormatter.ofPattern("EEEE, d MMMM uuuu", Locale.getDefault())); }
+        catch (RuntimeException invalid) { return "Choose a valid date"; }
+    }
     static long next(int hour, int minute, String date, Set<Integer> days, long now, ZoneId zone) {
         LocalDate start = date == null ? Instant.ofEpochMilli(now).atZone(zone).toLocalDate() : parseDate(date);
         for (int i = 0; i < (date == null ? 370 : 1); i++) {
