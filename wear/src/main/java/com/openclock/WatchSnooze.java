@@ -99,7 +99,7 @@ final class WatchSnooze {
         String state=result.getString("state");
         boolean ok="confirmed".equals(state)||"branched".equals(state);
         String message="confirmed".equals(state)?"Snoozed on phone":"branched".equals(state)
-            ?"Watch-only snooze; phone may still ring. Possible duplicate alarms.":"pending".equals(state)
+            ?"Watch-only snooze. Possible duplicate alarms.":"pending".equals(state)
             ?"Phone committed; watch fallback not registered. Original watch alarm retained; recovery pending.":"expired".equals(state)
             ?"Snooze missed while watch unavailable; check both devices.":result.has("receipt")
             ?"Phone snooze committed earlier; occurrence changed. Check both devices.":"Occurrence changed; snooze not applied";

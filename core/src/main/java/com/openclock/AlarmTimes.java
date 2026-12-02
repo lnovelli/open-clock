@@ -11,32 +11,12 @@ import org.json.JSONObject;
  * DST overlap: first occurrence still in the future (either offset).
  */
 final class AlarmTimes {
-    static final long MAX_TARGET_AT = Instant.parse("9999-12-31T23:59:59.999Z").toEpochMilli();
-    private static final DateTimeFormatter UTC_TIME = DateTimeFormatter.ofPattern("HH:mm:ss", Locale.ROOT);
-    private static final DateTimeFormatter UTC_MINUTE = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT);
-
-    static ZonedDateTime utc(long at) {
-        return Instant.ofEpochMilli(at).atZone(ZoneOffset.UTC);
-    }
-
-    static String fixedTime(long at) {
-        return (at % 60_000 == 0 ? UTC_MINUTE : UTC_TIME).format(utc(at));
-    }
-
-    static long roundUpMinute(long at) {
-        if (at <= 0) return at;
-        long remainder=Math.floorMod(at,60_000L);
-        return remainder==0?at:Math.addExact(at,60_000L-remainder);
-    }
 
     static ZoneId zone(JSONObject alarm) {
         Object value=alarm.opt("timeZone");
         return value instanceof String && !((String)value).isEmpty() ? ZoneId.of((String)value) : ZoneId.systemDefault();
     }
 
-    static String fixedDisplay(long at) {
-        return utc(at).toLocalDate() + " " + fixedTime(at) + " UTC";
-    }
 
     static LocalDate parseDate(String value) {
         if (!value.matches("\\d{4}-\\d{2}-\\d{2}")) throw new IllegalArgumentException("Date must be yyyy-MM-dd");

@@ -41,11 +41,12 @@ final class AlarmNotifications {
     }
     private static Notification ringing(Context c,JSONObject a,String channel,boolean onlyOnce) {
         PendingIntent open=PendingIntent.getActivity(c,0,alertIntent(c,a),PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
-        String label=a.optString("label"); if(label.isEmpty()) label="Alarm";
-        String origin=a.optBoolean("_phoneFallback")?" · Phone fallback, watch only":"";
-        String time=a.has("_targetAt")?"Fixed instant alarm":String.format(java.util.Locale.getDefault(),"%02d:%02d",a.optInt("hour"),a.optInt("minute"));
+        String label=a.optString("label").trim();
+        if(label.isEmpty()) label=AlarmRole.get().asyncWatchDismissal()
+            ?(a.optBoolean("_phoneFallback")?"Phone Alarm":"Watch Alarm"):"Alarm";
+        String time=String.format(java.util.Locale.getDefault(),"%02d:%02d",a.optInt("hour"),a.optInt("minute"));
         Notification.Builder b=new Notification.Builder(c,channel).setSmallIcon(R.drawable.ic_alarm)
-            .setContentTitle(label).setContentText(time+origin+" · Tap for alarm controls")
+            .setContentTitle(label).setContentText(time+" · Tap for alarm controls")
             .setCategory(Notification.CATEGORY_ALARM).setVisibility(Notification.VISIBILITY_PUBLIC)
             .setOngoing(true).setOnlyAlertOnce(onlyOnce).setContentIntent(open).setDeleteIntent(action(c,a,"com.openclock.DISMISS"))
             .setTimeoutAfter(Math.max(1,AlarmStore.remainingSessionMillis(a.optJSONObject("_active"))))

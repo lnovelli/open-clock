@@ -71,13 +71,10 @@ public final class PhoneMirrorActivity extends Activity {
     private void build(JSONObject a) {
         String label = a.optString("label").trim();
         java.util.Calendar scheduled = java.util.Calendar.getInstance();
-        if (a.has("targetAt")) scheduled.setTimeInMillis(a.optLong("startedAt"));
-        else {
-            scheduled.set(java.util.Calendar.HOUR_OF_DAY, a.optInt("hour"));
-            scheduled.set(java.util.Calendar.MINUTE, a.optInt("minute"));
-        }
+        scheduled.set(java.util.Calendar.HOUR_OF_DAY, a.optInt("hour"));
+        scheduled.set(java.util.Calendar.MINUTE, a.optInt("minute"));
         String time = android.text.format.DateFormat.getTimeFormat(this).format(scheduled.getTime());
-        RingingScreen screen = new RingingScreen(this, label.isEmpty() ? "Phone alarm" : label, time);
+        RingingScreen screen = new RingingScreen(this, label.isEmpty() ? "Phone Alarm" : label, time);
         status = screen.status;
         dismiss = screen.dismiss;
         snooze = screen.snooze;

@@ -55,9 +55,9 @@ public final class AlarmStore {
     static synchronized JSONObject wearSnoozeReceipt(Context c,String node,JSONObject request) throws Exception { return AlarmCompanionStore.wearSnoozeReceipt(c, node, request); }
     static synchronized JSONObject wearSnooze(Context c,String node,JSONObject request) throws Exception { return AlarmCompanionStore.wearSnooze(c, node, request); }
     static synchronized void wearFinish(Context c,long id,String token,String occurrence,boolean snooze,long expiresAt) throws Exception { AlarmCompanionStore.wearFinish(c, id, token, occurrence, snooze, expiresAt); }
-    static void validateFixedSchedule(JSONObject row) throws JSONException { AlarmStoreCodec.validateFixedSchedule(row); }
+
     public static synchronized JSONObject saveAlarm(Context c, JSONObject input) throws Exception { return AlarmSchedule.saveAlarm(c, input); }
-    static synchronized void saveAbsoluteAlarm(Context c,JSONObject options,long targetAt) throws Exception { AlarmSchedule.saveAbsoluteAlarm(c, options, targetAt); }
+
     static synchronized JSONObject triggerNow(Context c, JSONObject input) throws Exception { return AlarmSchedule.triggerNow(c, input); }
     static synchronized JSONObject wearCreate(Context c, JSONObject input, String node, String requestId, long expiresAt, long deadlineElapsed) throws Exception { return AlarmSchedule.wearCreate(c, input, node, requestId, expiresAt, deadlineElapsed); }
     static synchronized JSONObject wearCreateReceipt(Context c,String node,String requestId) throws Exception { return AlarmSchedule.wearCreateReceipt(c, node, requestId); }

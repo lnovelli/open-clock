@@ -66,13 +66,6 @@ final class WatchAlarmEditorController {
 
     void beginEdit(JSONObject alarm, boolean phone, JSONObject target) {
         try {
-            if (alarm.has("targetAt")) {
-                new AlertDialog.Builder(a).setTitle("Fixed instant")
-                        .setMessage(AlarmTimes.fixedDisplay(alarm.getLong("targetAt"))
-                                + "\n\nThis alarm stays at the same instant across time zones. Edit its settings on the phone.")
-                        .setPositiveButton("Close", null).show();
-                return;
-            }
             if (phone && (target == null || a.phone.mutationBlocked())) { a.toast("Check the previous phone change first"); return; }
             a.interruptedOperation = false;
             a.editingId = alarm.getLong("id"); a.editingOriginal = alarm.toString();
@@ -261,7 +254,7 @@ final class WatchAlarmEditorController {
                 ? WatchDateChoice.resolve(a.month, a.day, a.hour, a.minute, now, zone) : null;
             if (confirmedDate != null && !confirmedDate.equals(date))
                 throw new IllegalArgumentException("Date changed; review the alarm and save again");
-            // An unchosen existing fixed date stays fixed, even when the time is edited.
+            // An unchosen existing date stays fixed, even when the time is edited.
             // Do not pre-judge a phone-owned alarm using the watch's clock or zone.
             if (!a.createOnPhone && a.hasDate && a.editingId > 0 && date == null) {
                 JSONObject original = new JSONObject(a.editingOriginal);
@@ -325,7 +318,7 @@ final class WatchAlarmEditorController {
         }, true, true);
     }
     static boolean sameEditableAlarm(JSONObject a, JSONObject b) {
-        for (String key : new String[]{"targetAt", "hour", "minute", "label", "sound", "vibrate", "date", "days", "timeZone",
+        for (String key : new String[]{"hour", "minute", "label", "sound", "vibrate", "date", "days", "timeZone",
                 "enabled", "groupId", "snoozeEnabled", "snoozeMinutes", "snoozeCount", "vibrationPattern"})
             if (!String.valueOf(a.opt(key)).equals(String.valueOf(b.opt(key)))) return false;
         return true;

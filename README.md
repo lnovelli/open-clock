@@ -16,7 +16,9 @@ An alarm-focused Java Android app with a local alarm list, dated one-shots, week
 
 In both alarm lists, icons beside the time show which saved sound and vibration settings are on; neither icon appears when both are off. They do not guarantee that an alert will be audible or felt. Changing an hour or minute in the time picker requests a small haptic tick, subject to device and system haptic settings. Confirmation messages use a relative duration for triggers within 24 hours, or the time and date for later triggers. Phone confirmations also show sound, vibration and any selected named time zone; watch confirmations show timing only.
 
-External clients create editable wall-clock alarms; with the default device time zone, they follow travel. Relative targets are rounded up to the next minute before being converted to phone-local time. The retired fixed-instant API no longer creates alarms; old fixed records, if any, remain available for recovery.
+Alarm lists show a name above the time when present, the date or repeat information below it, and any selected named time zone on a separate globe-marked line. On the watch ringing screen, an unnamed alarm is called **Phone Alarm** or **Watch Alarm**; named alarms show their name.
+
+External clients create editable wall-clock alarms; with the default device time zone, they follow travel. Relative targets are rounded up to the next minute before being converted to phone-local time. Fixed-instant alarms are no longer supported. If an old fixed-instant alarm remains in either device's store, that store is rejected rather than silently converting it; remove or resolve such alarms before upgrading, using a version that supports them. Historical operation receipts remain readable.
 
 ### Do Not Disturb and screen orientation
 
@@ -98,7 +100,7 @@ On the watch alarm list, tap an alarm to edit its time, label, date, sound or vi
 
 Phone-alarm mirroring and remote dismiss/snooze depend on connectivity and Android allowing notifications, full-screen display and background work. After the watch's first unlock following boot, it schedules a phone refresh; background Data Layer listeners and reconnect events do not require the watch UI to remain open. This is not a permanent connection, and force-stop, power restrictions, disconnection, clock skew, process death or delayed synchronization can prevent or delay mirroring. When Android blocks continuous background playback, the watch attempts a one-shot notification alert using separately adjustable fallback channels; its sound and vibration remain subject to notification settings and Do Not Disturb. Notification, full-screen and foreground-service restrictions can still make it silent or prevent the ringing screen. Verify notification and exact-alarm access on the watch; a disabled notification or denied exact-alarm access can prevent alerts. A build or successful installation does not verify alarm behavior, sound, vibration, reboot recovery or watch/phone synchronization.
 
-Fixed-instant phone alarms require the matching v3 watch app for visibility, mirroring and offline fallback; older watches are not v3 peers and do not receive or reinterpret them as local wall-clock alarms. Current watches show the exact UTC instant in Phone alarms, and switch/delete controls still require phone confirmation. Edit settings on the phone. The complication displays committed times in the watch's local zone to minute precision; open the app to see the exact fixed instant.
+Phone snapshots containing fixed-instant alarms are rejected rather than reinterpreted as wall-clock alarms. Named time-zone wall-clock alarms remain supported.
 
 
 ## Build
@@ -182,7 +184,7 @@ Schema 3 uses neutral `alarms.json`, access and companion-cache names and does n
 
 `alarms.v2.wall.capabilities` accepts only `op` and returns `{"ok":true,"version":1}`. Clients can use it to identify providers that have retired fixed-instant creation. Create an ordinary dated one-shot with `alarms.v2.create`; omitting `timeZone` makes it follow the device time zone. The Hermes bridge can convert a minute-aligned target to the receiving phone's local date and time, rejecting ambiguous DST overlaps. A change of device time zone can move its future instant. Never retry an uncertain create.
 
-The former `alarms.v2.createAbsolute` and `alarms.v2.absolute.capabilities` operations return `UNKNOWN_OPERATION`. Historical fixed rows and receipts remain readable for recovery; no new fixed-instant alarm can be created through this API.
+The former `alarms.v2.createAbsolute` and `alarms.v2.absolute.capabilities` operations return `UNKNOWN_OPERATION`. Historical operation receipts remain readable, but stored fixed-instant alarm rows are unsupported and cause the alarm store to fail closed.
 
 ### Alarm schema
 

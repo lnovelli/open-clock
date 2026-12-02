@@ -259,8 +259,7 @@ final class WatchPhoneController {
             JSONObject row=committed.retained.optJSONObject(i);
             long next = row.optLong("nextTriggerAt");
             TextView retained=a.text("Retained phone fallback (uncertain): "+row.optString("label")+" · "+
-                (row.optBoolean("ringing")?"ringing":next>0?(row.has("targetAt")?AlarmTimes.fixedDisplay(next):
-                    new java.text.SimpleDateFormat("HH:mm · EEE, d MMM",Locale.getDefault()).format(new java.util.Date(next))):"check scheduling"),12,a.BLUE,false);
+                (row.optBoolean("ringing")?"ringing":next>0?new java.text.SimpleDateFormat("HH:mm · EEE, d MMM",Locale.getDefault()).format(new java.util.Date(next)):"check scheduling"),12,a.BLUE,false);
             a.add(retained,8);
             if(a.complicationScrollPending&&a.complicationScrollRow==null&&("fallback:"+row.optLong("id")).equals(a.complicationScrollKey)) a.complicationScrollRow=retained;
         }
@@ -293,7 +292,7 @@ final class WatchPhoneController {
                     if (candidate != null && candidate.optLong("id", -1) == id) { row = candidate; break; }
                 }
                 // Capture only the row paired with the command's cached revision.
-                final String cachedDate = row != null && !row.has("targetAt") && row.opt("date") instanceof String ? row.optString("date") : "";
+                final String cachedDate = row != null && row.opt("date") instanceof String ? row.optString("date") : "";
                 final int cachedHour = row == null ? -1 : row.optInt("hour", -1);
                 final int cachedMinute = row == null ? -1 : row.optInt("minute", -1);
                 final ZoneId cachedZone = row == null ? ZoneId.systemDefault() : AlarmTimes.zone(row);

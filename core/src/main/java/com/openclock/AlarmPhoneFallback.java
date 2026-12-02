@@ -1,5 +1,7 @@
 package com.openclock;
 
+import com.openclock.companion.CompanionProtocol;
+
 import android.app.NotificationManager;
 import android.content.Context;
 import org.json.*;
@@ -11,6 +13,7 @@ final class AlarmPhoneFallback {
      * local ID namespace, generation tokens, recovery and registration protocol. */
     static void syncPhoneFallback(Context c, String node, JSONObject snapshot) throws Exception {
         synchronized(AlarmStore.class) {
+            CompanionProtocol.validateSnapshot(snapshot);
             AlarmPhoneFallback.cleanupPhoneStaged(c);
             String epoch=snapshot.getString("epoch"); long revision=snapshot.getLong("revision"), published=snapshot.getLong("updatedAt");
             if(node.isEmpty()||!epoch.matches("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")||revision<0||published<=0)
@@ -30,7 +33,6 @@ final class AlarmPhoneFallback {
                     throw new IllegalArgumentException("Invalid phone alarms");
                 JSONObject clean=new JSONObject(row.toString()); clean.put("groupId",JSONObject.NULL);
                 JSONObject validated=AlarmStoreCodec.canonical(clean,null,1,new JSONArray());
-                AlarmStoreCodec.importFixedSchedule(row,validated);
                 AlarmIdentity.fallback(validated,row);
                 if(validated.has("_uuid")&&!sourceUuids.add(validated.getString("_uuid")))
                     throw new IllegalArgumentException("Duplicate phone UUID");
@@ -43,8 +45,6 @@ final class AlarmPhoneFallback {
                 }
                 long next=AlarmStoreCodec.integer(row,"nextTriggerAt",0,0,Long.MAX_VALUE);
                 long snooze=AlarmStoreCodec.integer(row,"snoozedUntil",0,0,Long.MAX_VALUE);
-                if(validated.has("_targetAt")&&next>0&&next!=(snooze>0?snooze:validated.getLong("_targetAt")))
-                    throw new IllegalArgumentException("Inconsistent fixed instant in phone snapshot");
                 validated.put("_sourceId",id).put("_sourceNext",next).put("_sourceSnooze",snooze);
                 String pendingId=row.optString("occurrenceId","");
                 String dismissedId=row.optString("lastDismissedOccurrenceId","");

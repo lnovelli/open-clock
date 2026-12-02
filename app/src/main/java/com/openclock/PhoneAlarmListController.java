@@ -218,8 +218,17 @@ final class PhoneAlarmListController {
         card.setPadding(a.dp(16), a.dp(10), a.dp(16), a.dp(10));
         LinearLayout top = a.row();
         LinearLayout info = a.column();
-        boolean fixed = alarm.has("targetAt");
-        String displayTime = fixed ? AlarmTimes.fixedTime(alarm.optLong("targetAt")) : a.timeString(alarm);
+        String displayTime = a.timeString(alarm);
+        String label = alarm.optString("label", "").trim();
+        TextView name = null;
+        if (!label.isEmpty()) {
+            name = a.text(label, 16, enabled ? a.INK : a.OFF);
+            name.setTypeface(null, Typeface.BOLD);
+            name.setPadding(a.dp(2), 0, a.dp(8), a.dp(2));
+            name.setMaxLines(1);
+            name.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            info.addView(name);
+        }
         TextView time = a.text(displayTime, 34, enabled ? a.INK : a.OFF);
         time.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
         time.setFontFeatureSettings("tnum");
@@ -230,20 +239,26 @@ final class PhoneAlarmListController {
         timeLine.addView(time, new LinearLayout.LayoutParams(-2, -2, 1));
         AlarmOutputIcons.addTo(timeLine, alarm, enabled ? a.MUTED : a.OFF, 18);
         info.addView(timeLine, new LinearLayout.LayoutParams(-2, -2));
-        String label = alarm.optString("label", "").trim();
         String description = a.scheduleText(alarm);
-        TextView schedule = a.text(label.isEmpty() ? description : fixed ? description + "\n" + label : label + " · " + description, 13, enabled ? a.MUTED : a.OFF);
+        TextView schedule = a.text(description, 13, enabled ? a.MUTED : a.OFF);
         schedule.setPadding(a.dp(2), a.dp(3), a.dp(8), 0);
         schedule.setMaxLines(2);
         schedule.setEllipsize(android.text.TextUtils.TruncateAt.END);
         info.addView(schedule);
+        String zone = alarm.isNull("timeZone") ? "" : alarm.optString("timeZone", "").trim();
+        TextView timeZone = null;
+        if (!zone.isEmpty()) {
+            timeZone = a.text("🌐 " + zone, 12, enabled ? a.MUTED : a.OFF);
+            timeZone.setPadding(a.dp(2), a.dp(3), a.dp(8), 0);
+            timeZone.setContentDescription("Time zone " + zone);
+            info.addView(timeZone);
+        }
         // The store owns a pending occurrence; don't hide it merely because its
         // deadline has passed while delivery is queued or the device is busy.
         long snoozedUntil = alarm.optLong("snoozedUntil", 0);
         String snoozeDescription = "";
         if (snoozedUntil > 0) {
-            snoozeDescription = "Snoozed until " + (fixed ? AlarmTimes.fixedDisplay(snoozedUntil)
-                    : new SimpleDateFormat("HH:mm · EEE, d MMM yyyy", Locale.getDefault()).format(new java.util.Date(snoozedUntil)));
+            snoozeDescription = "Snoozed until " + new SimpleDateFormat("HH:mm · EEE, d MMM yyyy", Locale.getDefault()).format(new java.util.Date(snoozedUntil));
             TextView snooze = a.text(snoozeDescription, 14, a.BLUE);
             snooze.setTypeface(null, Typeface.BOLD);
             snooze.setPadding(a.dp(9), a.dp(5), a.dp(9), a.dp(5));
@@ -257,14 +272,16 @@ final class PhoneAlarmListController {
             error.setPadding(a.dp(2), a.dp(8), a.dp(8), 0);
             info.addView(error);
         }
-        info.setContentDescription("Edit alarm " + time.getText() + AlarmOutputIcons.description(alarm) + ", " + schedule.getText()
+        info.setContentDescription("Edit alarm " + time.getText() + AlarmOutputIcons.description(alarm)
+                + (label.isEmpty() ? "" : ", " + label) + ", " + schedule.getText()
+                + (timeZone == null ? "" : ", time zone " + zone)
                 + (snoozeDescription.isEmpty() ? "" : ", " + snoozeDescription));
         info.setOnClickListener(v -> a.editor.editAlarm(alarm));
         info.setOnLongClickListener(v -> { alarmMenu(alarm); return true; });
         addAlarmDeleteAccessibilityAction(info, alarm);
         top.addView(info, new LinearLayout.LayoutParams(0, -2, 1));
         Switch toggle = a.makeSwitch(enabled);
-        toggle.setContentDescription("Enable alarm " + (fixed ? a.timeString(alarm) : time.getText()));
+        toggle.setContentDescription("Enable alarm " + time.getText());
         final boolean[] resetting = {false};
         toggle.setOnCheckedChangeListener((view, checked) -> {
             if (resetting[0]) return;

@@ -50,7 +50,7 @@ final class AlarmCompanionStore {
                     .put("vibrate",alarm.optBoolean("vibrate")).put("canSnooze",AlarmSession.canSnooze(alarm));
                 for(String k:new String[]{"snoozeEnabled","snoozeMinutes","snoozeCount","vibrationPattern"})
                     if(alarm.has(k)) item.put(k,alarm.get(k));
-                if(alarm.has("_targetAt")) item.put("targetAt",alarm.getLong("_targetAt"));
+
                 item.put("snoozeUsed",session.optInt("snoozeUsed",0));
                 String occurrence=session.optString("occurrenceId","");
                 if(AlarmStoreRepository.occurrenceId(occurrence)) item.put("occurrenceId",occurrence);

@@ -17,7 +17,7 @@ final class AlarmSession {
         synchronized(AlarmStore.class) {
             JSONObject s=AlarmStoreRepository.state(c); JSONObject a=AlarmStoreRepository.find(s.getJSONArray("alarms"),id); long now=System.currentTimeMillis();
             if(a==null||!a.optBoolean("enabled")||!token.equals(a.optString("_token"))
-                    ||a.optLong("_nextAt")>now+(a.has("_targetAt")?0:1500)) return false;
+                    ||a.optLong("_nextAt")>now+1500) return false;
             long phoneExpiry=a.optLong("_phoneActiveExpiresAt",0);
             if(phoneExpiry>0&&phoneExpiry<=now) {
                 JSONObject old=new JSONObject(a.toString());
@@ -46,7 +46,7 @@ final class AlarmSession {
             String occurrence=a.optBoolean("_phoneFallback")?a.optString("_phoneOccurrenceId",""):token;
             a.remove("_phoneOccurrenceId");
             a.remove("_immediate"); a.remove("_token"); a.remove("_nextAt"); a.remove("_snoozeAt"); a.remove("_snoozeUsed"); a.remove("_phoneFirstAt"); a.remove("_phoneActiveExpiresAt");
-            if(a.has("_targetAt")&&!a.optBoolean("_phoneFallback")) a.put("_absoluteFired",true);
+
             JSONObject session=new JSONObject().put("token",UUID.randomUUID().toString()).put("startedAt",now)
                 .put("bootCount",AlarmSession.bootCount(c)).put("startedElapsed",android.os.SystemClock.elapsedRealtime()).put("snoozeUsed",count);
             if(AlarmStoreRepository.occurrenceId(occurrence)) session.put("occurrenceId",occurrence);

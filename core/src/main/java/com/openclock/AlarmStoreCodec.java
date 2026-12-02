@@ -16,9 +16,9 @@ final class AlarmStoreCodec {
         Iterator<String> keys = out.keys(); List<String> remove = new ArrayList<>();
         while(keys.hasNext()) { String k=keys.next(); if(k.startsWith("_")) remove.add(k); }
         for(String k:remove) out.remove(k);
-        if(a.has("_targetAt")) out.put("targetAt",a.getLong("_targetAt"));
+
         out.put("nextTriggerAt", a.optLong("_nextAt",0));
-        if(a.optBoolean("_watchOnlySnooze")) out.put("watchOnlySnooze",true).put("ownershipWarning","Watch-only snooze; phone may still ring");
+        if(a.optBoolean("_watchOnlySnooze")) out.put("watchOnlySnooze",true).put("ownershipWarning","Watch-only snooze; possible duplicate alarms");
         // Expose pending snooze independently of the ordinary alarm time. Keep
         // due/queued snoozes visible until fire, disable, or recovery clears them.
         out.put("snoozedUntil", a.optBoolean("enabled") && !a.has("_active") ? a.optLong("_snoozeAt",0) : 0);
@@ -94,6 +94,7 @@ final class AlarmStoreCodec {
         return s;
     }
     static JSONObject canonical(JSONObject input, JSONObject old, long id, JSONArray groups) throws Exception {
+        if(input.has("targetAt")||input.has("_targetAt")) throw new IllegalArgumentException("Fixed-instant alarms are unsupported");
         JSONObject x = old==null ? new JSONObject() : AlarmStoreCodec.publicAlarm(old);
         Iterator<String> keys=input.keys(); while(keys.hasNext()) { String k=keys.next(); if(!k.startsWith("_")) x.put(k,input.get(k)); }
         JSONObject a=new JSONObject(); a.put("id",id);
@@ -139,27 +140,7 @@ final class AlarmStoreCodec {
         }}
         return a;
     }
-    /** The fixed schedule's public projection is UTC; persistence uses _targetAt only. */
-    static void validateFixedSchedule(JSONObject row) throws JSONException {
-        if(!row.has("_targetAt")) return;
-        Object value=row.get("_targetAt");
-        if(!(value instanceof Integer||value instanceof Long)) throw new IllegalArgumentException("Invalid fixed instant");
-        long at=((Number)value).longValue();
-        if(at<=0||at>AlarmTimes.MAX_TARGET_AT) throw new IllegalArgumentException("Invalid fixed instant");
-        java.time.ZonedDateTime utc=AlarmTimes.utc(at);
-        if(utc.getHour()!=row.getInt("hour")||utc.getMinute()!=row.getInt("minute")
-                ||!utc.toLocalDate().toString().equals(row.getString("date"))||row.getJSONArray("days").length()!=0)
-            throw new IllegalArgumentException("Invalid fixed instant projection");
-        if(!row.optBoolean("_phoneFallback")&&row.has("_token")
-                &&row.getLong("_nextAt")!=row.optLong("_snoozeAt",at))
-            throw new IllegalArgumentException("Invalid fixed instant generation");
-    }
-    static void importFixedSchedule(JSONObject source,JSONObject row) throws JSONException {
-        if(source.has("targetAt")) {
-            row.put("_targetAt",source.get("targetAt"));
-            AlarmStoreCodec.validateFixedSchedule(row);
-        }
-    }
+
     /** Strict public-field allowlist; never accept runtime fields from a peer. */
     static void validateWearPatch(JSONObject patch) throws Exception {
         if(patch==null||patch.length()==0||patch.length()>14) throw new IllegalArgumentException("Empty or invalid patch");

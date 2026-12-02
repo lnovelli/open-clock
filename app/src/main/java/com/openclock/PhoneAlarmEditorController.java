@@ -80,65 +80,54 @@ final class PhoneAlarmEditorController {
         a.base("alarm");
         a.header(a.draft.has("id") ? "Edit alarm" : "New alarm", true, null);
         a.scrollBody();
-        boolean fixed = a.draft.has("targetAt");
-        TextView timeHint = a.text(fixed ? "FIXED INSTANT · UTC" : "24-HOUR TIME", 12, a.MUTED);
+        TextView timeHint = a.text("24-HOUR TIME", 12, a.MUTED);
         timeHint.setGravity(Gravity.CENTER);
         timeHint.setLetterSpacing(0.13f);
         timeHint.setPadding(0, a.dp(8), 0, a.dp(4));
         a.body.addView(timeHint);
-        if (fixed) {
-            a.hourPicker = null; a.minutePicker = null;
-            TextView fixedTime = a.text(a.timeString(a.draft), 20, a.INK);
-            fixedTime.setGravity(Gravity.CENTER);
-            fixedTime.setPadding(a.dp(8), a.dp(12), a.dp(8), a.dp(12));
-            a.body.addView(fixedTime);
-        } else {
-            LinearLayout clock = a.row();
-            clock.setGravity(Gravity.CENTER);
-            clock.setPadding(a.dp(14), 0, a.dp(14), a.dp(20));
-            a.hourPicker = a.numberPicker(0, 23, a.draft.optInt("hour", 7), true);
-            a.minutePicker = a.numberPicker(0, 59, a.draft.optInt("minute"), true);
-            a.hourPicker.setOnValueChangedListener((picker, oldValue, newValue) -> picker.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS));
-            a.minutePicker.setOnValueChangedListener((picker, oldValue, newValue) -> picker.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS));
-            a.hourPicker.setContentDescription("Hour, 24-hour time");
-            a.minutePicker.setContentDescription("Minute");
-            clock.addView(a.hourPicker, new LinearLayout.LayoutParams(0, a.dp(164), 1));
-            TextView colon = a.text(":", 34, a.INK);
-            clock.addView(colon, new LinearLayout.LayoutParams(a.dp(24), -2));
-            clock.addView(a.minutePicker, new LinearLayout.LayoutParams(0, a.dp(164), 1));
-            a.body.addView(clock);
-        }
+        LinearLayout clock = a.row();
+        clock.setGravity(Gravity.CENTER);
+        clock.setPadding(a.dp(14), 0, a.dp(14), a.dp(20));
+        a.hourPicker = a.numberPicker(0, 23, a.draft.optInt("hour", 7), true);
+        a.minutePicker = a.numberPicker(0, 59, a.draft.optInt("minute"), true);
+        a.hourPicker.setOnValueChangedListener((picker, oldValue, newValue) -> picker.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS));
+        a.minutePicker.setOnValueChangedListener((picker, oldValue, newValue) -> picker.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS));
+        a.hourPicker.setContentDescription("Hour, 24-hour time");
+        a.minutePicker.setContentDescription("Minute");
+        clock.addView(a.hourPicker, new LinearLayout.LayoutParams(0, a.dp(164), 1));
+        TextView colon = a.text(":", 34, a.INK);
+        clock.addView(colon, new LinearLayout.LayoutParams(a.dp(24), -2));
+        clock.addView(a.minutePicker, new LinearLayout.LayoutParams(0, a.dp(164), 1));
+        a.body.addView(clock);
 
         LinearLayout options = a.card(a.WHITE, 20);
-        if (!fixed) {
-            LinearLayout zoneRow = a.optionRow("Time zone", "");
-            a.timeZoneValue = (TextView) ((LinearLayout) zoneRow.getChildAt(0)).getChildAt(1);
-            zoneRow.setOnClickListener(v -> chooseTimeZone());
-            options.addView(zoneRow);
-            LinearLayout dateRow = a.optionRow("Date", "");
-            a.dateValue = (TextView) ((LinearLayout) dateRow.getChildAt(0)).getChildAt(1);
-            dateRow.setOnClickListener(v -> chooseDate());
-            options.addView(dateRow);
-            LinearLayout days = a.row();
-            days.setPadding(0, a.dp(8), 0, a.dp(4));
-            String[] dayNames = new DateFormatSymbols().getShortWeekdays();
-            for (int i = 0; i < 7; i++) {
-                final int day = i + 1;
-                TextView chip = a.text(dayNames[day].substring(0, 1), 14, a.MUTED);
-                chip.setGravity(Gravity.CENTER);
-                chip.setMinHeight(a.dp(48));
-                chip.setContentDescription(new DateFormatSymbols().getWeekdays()[day]);
-                LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, a.dp(48), 1);
-                params.setMargins(a.dp(2), 0, a.dp(2), 0);
-                days.addView(chip, params);
-                a.dayChips[i] = chip;
-                chip.setOnClickListener(v -> toggleDay(day));
-            }
-            options.addView(days);
-            a.repeatNote = a.text("", 12, a.MUTED);
-            a.repeatNote.setPadding(0, a.dp(5), 0, a.dp(14));
-            options.addView(a.repeatNote); a.divider(options);
+        LinearLayout zoneRow = a.optionRow("Time zone", "");
+        a.timeZoneValue = (TextView) ((LinearLayout) zoneRow.getChildAt(0)).getChildAt(1);
+        zoneRow.setOnClickListener(v -> chooseTimeZone());
+        options.addView(zoneRow);
+        LinearLayout dateRow = a.optionRow("Date", "");
+        a.dateValue = (TextView) ((LinearLayout) dateRow.getChildAt(0)).getChildAt(1);
+        dateRow.setOnClickListener(v -> chooseDate());
+        options.addView(dateRow);
+        LinearLayout days = a.row();
+        days.setPadding(0, a.dp(8), 0, a.dp(4));
+        String[] dayNames = new DateFormatSymbols().getShortWeekdays();
+        for (int i = 0; i < 7; i++) {
+            final int day = i + 1;
+            TextView chip = a.text(dayNames[day].substring(0, 1), 14, a.MUTED);
+            chip.setGravity(Gravity.CENTER);
+            chip.setMinHeight(a.dp(48));
+            chip.setContentDescription(new DateFormatSymbols().getWeekdays()[day]);
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, a.dp(48), 1);
+            params.setMargins(a.dp(2), 0, a.dp(2), 0);
+            days.addView(chip, params);
+            a.dayChips[i] = chip;
+            chip.setOnClickListener(v -> toggleDay(day));
         }
+        options.addView(days);
+        a.repeatNote = a.text("", 12, a.MUTED);
+        a.repeatNote.setPadding(0, a.dp(5), 0, a.dp(14));
+        options.addView(a.repeatNote); a.divider(options);
         TextView labelTitle = a.text("Label", 14, a.MUTED);
         labelTitle.setPadding(0, a.dp(16), 0, 0);
         options.addView(labelTitle);
@@ -185,8 +174,7 @@ final class PhoneAlarmEditorController {
         groupRow.setOnClickListener(v -> chooseGroup());
         options.addView(groupRow);
         a.addBlock(a.body, options, 12);
-        TextView policy = a.text(fixed ? "This alarm is tied to one instant, shown in UTC. Changing time zones does not move it. You can edit its settings, but not its date or time."
-                : "Choose Device time zone for a floating alarm that follows travel, or a named time zone for an alarm fixed to that region. Date and weekday choices use the selected zone.", 12, a.MUTED);
+        TextView policy = a.text("Choose Device time zone for a floating alarm that follows travel, or a named time zone for an alarm fixed to that region. Date and weekday choices use the selected zone.", 12, a.MUTED);
         policy.setPadding(a.dp(8), a.dp(8), a.dp(8), a.dp(8));
         a.body.addView(policy);
         if (a.draft.has("id")) {
@@ -215,24 +203,22 @@ final class PhoneAlarmEditorController {
     }
 
     void refreshEditorValues() {
-        if (!a.draft.has("targetAt")) {
-            a.timeZoneValue.setText(a.draft.isNull("timeZone")?"Device time zone · follows travel":"Fixed · "+a.draft.optString("timeZone"));
-            String date = a.draft.optString("date", "");
-            if (a.draft.isNull("date") || date.isEmpty()) a.dateValue.setText("Next occurrence");
-            else {
-                try { a.dateValue.setText(new SimpleDateFormat("EEE, d MMM yyyy", Locale.getDefault()).format(a.isoFormat().parse(date))); }
-                catch (Exception e) { a.dateValue.setText(date); }
-            }
-            JSONArray selected = a.draft.optJSONArray("days");
-            for (int i = 0; i < 7; i++) {
-                boolean active = a.containsDay(selected, i + 1);
-                a.dayChips[i].setTextColor(active ? a.ON_BLUE : a.MUTED);
-                a.dayChips[i].setBackground(a.round(active ? a.BLUE : a.BG, 24));
-                a.dayChips[i].setSelected(active);
-                a.dayChips[i].setContentDescription(new DateFormatSymbols().getWeekdays()[i + 1] + (active ? ", selected" : ", not selected"));
-            }
-            a.repeatNote.setText(selected != null && selected.length() > 0 ? "Repeats every week · Date cleared" : "One-time alarm · Select days to repeat");
+        a.timeZoneValue.setText(a.draft.isNull("timeZone")?"Device time zone · follows travel":"Fixed · "+a.draft.optString("timeZone"));
+        String date = a.draft.optString("date", "");
+        if (a.draft.isNull("date") || date.isEmpty()) a.dateValue.setText("Next occurrence");
+        else {
+            try { a.dateValue.setText(new SimpleDateFormat("EEE, d MMM yyyy", Locale.getDefault()).format(a.isoFormat().parse(date))); }
+            catch (Exception e) { a.dateValue.setText(date); }
         }
+        JSONArray selected = a.draft.optJSONArray("days");
+        for (int i = 0; i < 7; i++) {
+            boolean active = a.containsDay(selected, i + 1);
+            a.dayChips[i].setTextColor(active ? a.ON_BLUE : a.MUTED);
+            a.dayChips[i].setBackground(a.round(active ? a.BLUE : a.BG, 24));
+            a.dayChips[i].setSelected(active);
+            a.dayChips[i].setContentDescription(new DateFormatSymbols().getWeekdays()[i + 1] + (active ? ", selected" : ", not selected"));
+        }
+        a.repeatNote.setText(selected != null && selected.length() > 0 ? "Repeats every week · Date cleared" : "One-time alarm · Select days to repeat");
         a.snoozeValue.setText(a.draft.optInt("snoozeMinutes", 5) + " minutes");
         int count = a.draft.optInt("snoozeCount", 3);
         a.countValue.setText(count == 0 ? "Unlimited" : count + (count == 1 ? " time" : " times"));
@@ -343,11 +329,7 @@ final class PhoneAlarmEditorController {
         final JSONObject toSave;
         try {
             toSave = a.cloneObject(a.draft);
-            if (a.draft.has("targetAt")) {
-                // A fixed alarm's metadata save must not rearm it, reset its snooze or
-                // overwrite the enabled state from a stale editor a.draft.
-                for (String key : new String[]{"targetAt", "hour", "minute", "date", "days", "enabled"}) toSave.remove(key);
-            } else if (toSave.has("id")) toSave.put("enabled", true);
+            if (toSave.has("id")) toSave.put("enabled", true);
         } catch (Exception e) { a.failure("Could not save alarm", e); return; }
         if (toSave.optBoolean("enabled") && !canEnable(toSave)) return;
         if (toSave.optBoolean("enabled", a.draft.optBoolean("enabled")) && !toSave.optBoolean("sound") && !toSave.optBoolean("vibrate")) {
@@ -363,8 +345,7 @@ final class PhoneAlarmEditorController {
             JSONObject saved = AlarmStore.saveAlarm(a, toSave);
             a.hideKeyboard();
             a.list.showHome();
-            if (saved.has("targetAt")) a.toast("Alarm settings saved");
-            else if (saved.optBoolean("enabled")) showAlarmConfirmation(saved);
+            if (saved.optBoolean("enabled")) showAlarmConfirmation(saved);
             else a.toast("Alarm saved");
         } catch (Exception e) { a.failure("Could not save alarm", e); }
     }
@@ -387,12 +368,7 @@ final class PhoneAlarmEditorController {
     }
 
     boolean canEnable(JSONObject alarm) {
-        if (alarm.has("targetAt")) {
-            if (alarm.optLong("targetAt") <= System.currentTimeMillis()) {
-                a.notice("This instant has passed", "This one-time alarm cannot move to another time. Create a new alarm if needed.");
-                return false;
-            }
-        } else if (!alarm.isNull("date") && !alarm.optString("date", "").isEmpty()) {
+        if (!alarm.isNull("date") && !alarm.optString("date", "").isEmpty()) {
             try {
                 long when=AlarmTimes.next(alarm.getInt("hour"),alarm.getInt("minute"),alarm.getString("date"),
                         java.util.Collections.emptySet(),System.currentTimeMillis()-1,AlarmTimes.zone(alarm));

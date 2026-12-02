@@ -106,7 +106,6 @@ final class AlarmStoreRepository {
         try {
             stream=f.startWrite(); stream.write(state.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
             stream.flush(); stream.getFD().sync();
-            AlarmV2.checkAbsoluteReady(c);
             AlarmV2.checkExpiry();
             if(expiresAt!=0&&(System.currentTimeMillis()>expiresAt||android.os.SystemClock.elapsedRealtime()>deadlineElapsed))
                 throw new IllegalArgumentException("Request expired");
@@ -119,7 +118,6 @@ final class AlarmStoreRepository {
             // Once rename has begun an I/O failure is an uncertain outcome. Keep
             // registrations for both possible durable states; never undo a receipt.
             if(stream!=null&&!finishingV2) f.failWrite(stream);
-            if(e instanceof AlarmV2.AbsoluteNotReady) throw e;
             throw new java.io.IOException("Could not persist alarm changes",e);
         }
         AlarmV2.didCommit();

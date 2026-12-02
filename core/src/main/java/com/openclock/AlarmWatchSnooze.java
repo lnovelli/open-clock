@@ -203,7 +203,6 @@ final class AlarmWatchSnooze {
                     JSONObject input=new JSONObject(phoneAlarm.toString()); input.remove("groupId");
                     input.put("enabled",true);
                     replacement=AlarmStoreCodec.canonical(input,null,s.getLong("nextId"),s.getJSONArray("groups"));
-                    AlarmStoreCodec.importFixedSchedule(phoneAlarm,replacement);
                     AlarmIdentity.fallback(replacement,phoneAlarm);
                     s.put("nextId",s.getLong("nextId")+1);
                 } else replacement=new JSONObject(old.toString());

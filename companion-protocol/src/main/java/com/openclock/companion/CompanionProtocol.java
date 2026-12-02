@@ -13,6 +13,7 @@ import java.util.Set;
 import java.util.UUID;
 
 import org.json.JSONObject;
+import org.json.JSONArray;
 
 /** Strict, side-independent v3 companion wire contract. */
 public final class CompanionProtocol {
@@ -133,6 +134,27 @@ public final class CompanionProtocol {
         Object value = object.get(key);
         if (!(value instanceof Number)) throw new IllegalArgumentException("Invalid integer");
         return new java.math.BigDecimal(value.toString()).longValueExact();
+    }
+
+    /** V3 snapshots contain wall-clock schedules only. Reject fixed-instant
+     * records rather than allowing a peer to reinterpret them as local time. */
+    public static JSONObject validateSnapshot(JSONObject snapshot) throws Exception {
+        JSONArray alarms = snapshot.getJSONArray("alarms");
+        JSONArray active = snapshot.getJSONArray("active");
+        JSONArray fallbacks = snapshot.optJSONArray("phoneFallbacks");
+        if (alarms.length() > 500 || active.length() > 500
+                || (fallbacks != null && fallbacks.length() > 500))
+            throw new IllegalArgumentException("Too many phone alarms");
+        JSONArray[] alarmRows = fallbacks == null
+                ? new JSONArray[]{alarms, active} : new JSONArray[]{alarms, active, fallbacks};
+        for (JSONArray rows : alarmRows) {
+            for (int i = 0; i < rows.length(); i++) {
+                JSONObject row = rows.getJSONObject(i);
+                if (row.has("targetAt") || row.has("_targetAt"))
+                    throw new IllegalArgumentException("Unsupported fixed-instant alarm");
+            }
+        }
+        return snapshot;
     }
 
     public static boolean sameSnooze(JSONObject first, JSONObject second) {

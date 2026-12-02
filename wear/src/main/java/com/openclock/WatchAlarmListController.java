@@ -88,8 +88,8 @@ final class WatchAlarmListController {
             JSONObject alarm = local.optJSONObject(i);
             if (alarm == null || alarm.optJSONObject("_active") == null) continue;
             String label = alarm.optString("label", "").trim();
-            String origin = alarm.optBoolean("_phoneFallback") ? "Phone fallback" : "Watch alarm";
-            String value = origin + (label.isEmpty() ? "" : ": " + label);
+            String value = label.isEmpty()
+                    ? (alarm.optBoolean("_phoneFallback") ? "Phone Alarm" : "Watch Alarm") : label;
             long id = alarm.optLong("id");
             String token = alarm.optJSONObject("_active").optString("token");
             a.add(a.button(value, 0xff4b287f, () -> {
@@ -98,7 +98,7 @@ final class WatchAlarmListController {
         }
         for (JSONObject alarm : mirrors) {
             String label = alarm.optString("label", "").trim();
-            String value = "Phone alarm" + (label.isEmpty() ? "" : ": " + label);
+            String value = label.isEmpty() ? "Phone Alarm" : label;
             long id = alarm.optLong("id"); String token = alarm.optString("token");
             a.add(a.button(value, 0xff4b287f, () -> {
                 openActive(id, token, true);
@@ -124,25 +124,36 @@ final class WatchAlarmListController {
             a.complicationScrollRow = row;
         row.setPadding(a.dp(14), a.dp(8), a.dp(8), a.dp(8)); row.setMinimumHeight(a.dp(66)); row.setBackground(a.shape(a.CARD, 26));
         LinearLayout details = a.column(); details.setGravity(Gravity.CENTER_VERTICAL);
-        boolean fixed = alarm.has("targetAt");
-        String displayTime = fixed ? AlarmTimes.fixedTime(alarm.optLong("targetAt"))
-                : String.format(Locale.getDefault(), "%02d:%02d", alarm.optInt("hour"), alarm.optInt("minute"));
-        TextView time = a.text(displayTime, fixed ? 18 : 22, a.WHITE, true);
+        String displayTime = String.format(Locale.getDefault(), "%02d:%02d", alarm.optInt("hour"), alarm.optInt("minute"));
+        String l = alarm.optString("label", "").trim();
+        TextView name = null;
+        if (!l.isEmpty()) {
+            name = a.text(l, 13, a.WHITE, true);
+            name.setMaxLines(1);
+            name.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            details.addView(name);
+        }
+        TextView time = a.text(displayTime, 22, a.WHITE, true);
         LinearLayout timeLine = new LinearLayout(a); timeLine.setGravity(Gravity.CENTER_VERTICAL);
         timeLine.addView(time, new LinearLayout.LayoutParams(-2, -2, 1));
         AlarmOutputIcons.addTo(timeLine, alarm, a.MUTED, 14);
-        details.addView(timeLine, new LinearLayout.LayoutParams(-2, -2)); String l = alarm.optString("label", "").trim();
+        details.addView(timeLine, new LinearLayout.LayoutParams(-2, -2));
         String schedule = schedule(alarm);
-        TextView sub = a.text(fixed ? schedule + (l.isEmpty() ? "" : "\n" + l)
-                : (l.isEmpty() ? "Alarm" : l) + " · " + schedule, 11, a.MUTED, false);
-        sub.setMaxLines(3); details.addView(sub);
+        TextView sub = a.text(schedule, 11, a.MUTED, false);
+        sub.setMaxLines(2); details.addView(sub);
+        String zone = alarm.isNull("timeZone") ? "" : alarm.optString("timeZone", "").trim();
+        TextView timeZone = null;
+        if (!zone.isEmpty()) {
+            timeZone = a.text("🌐 " + zone, 11, a.MUTED, false);
+            timeZone.setContentDescription("Time zone " + zone);
+            details.addView(timeZone);
+        }
         // The store owns pending state: even a past deadline can remain queued
         // or have a scheduling error, and must not disappear based on the clock.
         long snoozedUntil = alarm.optLong("snoozedUntil", 0);
         String snoozeDescription = "";
         if (snoozedUntil > 0) {
-            snoozeDescription = "Snoozed until " + (fixed ? AlarmTimes.fixedDisplay(snoozedUntil)
-                    : new java.text.SimpleDateFormat("HH:mm · EEE, d MMM yyyy", Locale.getDefault()).format(new java.util.Date(snoozedUntil)));
+            snoozeDescription = "Snoozed until " + new java.text.SimpleDateFormat("HH:mm · EEE, d MMM yyyy", Locale.getDefault()).format(new java.util.Date(snoozedUntil));
             TextView snooze = a.text(snoozeDescription, 11, a.BLUE, true);
             snooze.setPadding(a.dp(6), a.dp(3), a.dp(6), a.dp(3));
             snooze.setBackground(a.shape(0xff343b50, 10));
@@ -157,7 +168,7 @@ final class WatchAlarmListController {
         final long id = alarm.optLong("id", -1); final boolean old = alarm.optBoolean("enabled", false);
         Switch toggle = new Switch(a); toggle.setMinWidth(a.dp(48)); toggle.setMinHeight(a.dp(48));
         toggle.setChecked(old); toggle.setContentDescription((phone ? "Phone" : "Watch") + " alarm " + time.getText()
-                + (fixed ? " UTC" : "") + (l.isEmpty() ? "" : ", " + l));
+                + (l.isEmpty() ? "" : ", " + l));
         if (phone && (id <= 0 || !a.phone.connected(a.phone.snapshot()))) toggle.setEnabled(false);
         toggle.setOnCheckedChangeListener((button, checked) -> {
             if (a.work.busy()) { button.setOnCheckedChangeListener(null); button.setChecked(old); return; }
@@ -170,9 +181,11 @@ final class WatchAlarmListController {
         });
         row.addView(toggle);
         details.setContentDescription((phone ? "Phone" : "Watch") + " alarm " + time.getText() + AlarmOutputIcons.description(alarm)
-                + ", " + sub.getText() + (snoozeDescription.isEmpty() ? "" : ", " + snoozeDescription)
+                + (l.isEmpty() ? "" : ", " + l) + ", " + sub.getText()
+                + (timeZone == null ? "" : ", time zone " + zone)
+                + (snoozeDescription.isEmpty() ? "" : ", " + snoozeDescription)
                 + (!error.isEmpty() && !"null".equals(error) ? ", Not scheduled: " + error : "")
-                + (fixed ? ". Tap for details" : ". Tap to edit") + "; swipe left to delete, or touch and hold for actions.");
+                + ". Tap to edit; swipe left to delete, or touch and hold for actions.");
         details.setOnClickListener(v -> openAlarmRow(alarm, phone, false));
         details.setOnLongClickListener(v -> { openAlarmRow(alarm, phone, true); return true; });
         row.setOnClickListener(v -> openAlarmRow(alarm, phone, false));
@@ -281,10 +294,6 @@ final class WatchAlarmListController {
     }
     void openAlarmRow(JSONObject displayed, boolean phone, boolean actions, boolean directDelete) {
         if (a.work.busy() || !a.data.available) return;
-        if (displayed.has("targetAt") && !actions && !directDelete) {
-            a.editor.beginEdit(displayed, phone, null); // Read-only fixed time works offline too.
-            return;
-        }
         if (!phone) {
             if (directDelete) confirmDelete(displayed, false, null);
             else if (actions) alarmActions(displayed, false, null);
@@ -338,16 +347,13 @@ final class WatchAlarmListController {
         }
     }
     String schedule(JSONObject a) {
-        if (a.has("targetAt")) return "Fixed instant · " + a.optString("date") + " UTC";
-        String zone=a.isNull("timeZone")?"":a.optString("timeZone","");
-        String suffix=zone.isEmpty()?"":" · "+zone;
-        if (a.has("date") && !a.isNull("date")) return a.optString("date", "")+suffix;
+        if (a.has("date") && !a.isNull("date")) return a.optString("date", "");
         JSONArray days = a.optJSONArray("days");
-        if (days == null || days.length() == 0) return "Once"+suffix;
-        if (days.length() == 7) return "Every day"+suffix;
+        if (days == null || days.length() == 0) return "Once";
+        if (days.length() == 7) return "Every day";
         String[] names = {"", "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
         StringBuilder s = new StringBuilder();
         for (int i = 0; i < days.length(); i++) { int d = days.optInt(i); if (d >= 1 && d <= 7) { if (s.length() > 0) s.append(", "); s.append(names[d]); } }
-        return (s.length() == 0 ? "Schedule unavailable" : s.toString())+suffix;
+        return s.length() == 0 ? "Schedule unavailable" : s.toString();
     }
 }

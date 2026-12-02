@@ -498,7 +498,7 @@ public final class PhoneMirror {
             // fallback rather than use the now-incompatible channel.
             if (actual == null || (!sound && actual.getSound() != null) || (!vibration && actual.shouldVibrate())) return;
             PendingIntent open = open(c, a);
-            String label = a.optString("label").trim(); if (label.isEmpty()) label = "Phone alarm";
+            String label = a.optString("label").trim(); if (label.isEmpty()) label = "Phone Alarm";
             Notification.Builder b = new Notification.Builder(c, channel).setSmallIcon(com.openclock.core.R.drawable.ic_alarm)
                     .setContentTitle(label).setContentText("Phone alarm · Tap for controls")
                     .setCategory(Notification.CATEGORY_ALARM).setVisibility(Notification.VISIBILITY_PUBLIC)
@@ -546,7 +546,7 @@ public final class PhoneMirror {
         if (remaining <= 0) return;
         try {
             channels(c); PendingIntent open = open(c, a);
-            String label = a.optString("label").trim(); if (label.isEmpty()) label = "Phone alarm";
+            String label = a.optString("label").trim(); if (label.isEmpty()) label = "Phone Alarm";
             Notification.Builder b = new Notification.Builder(c, CHANNEL).setSmallIcon(com.openclock.core.R.drawable.ic_alarm)
                     .setContentTitle(label).setContentText("Phone alarm · Tap for controls")
                     .setCategory(Notification.CATEGORY_ALARM).setVisibility(Notification.VISIBILITY_PUBLIC)

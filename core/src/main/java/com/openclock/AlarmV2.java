@@ -12,13 +12,11 @@ final class AlarmV2 {
         final String code;
         Failure(String code,String message) { super(message); this.code=code; }
     }
-    static final class AbsoluteNotReady extends Failure {
-        AbsoluteNotReady(String code,String message) { super(code,message); }
-    }
+
     private static final class Mutation {
         JSONObject request, response, origin;
         String binding, uuid, operationId, op;
-        long id, expiry, deadline, baseRevision, targetAt;
+        long id, expiry, deadline, baseRevision;
         boolean committed, create, uncertain, group;
     }
     // Scoped to the serialized synchronous mutation, never retained across calls/threads.
@@ -102,19 +100,24 @@ final class AlarmV2 {
                 throw new IllegalStateException("Invalid operation binding");
             if(CREATE_ABSOLUTE.equals(request.opt("op"))) {
                 long requested=integer(request,"targetAt",1);
-                try { validateAbsoluteReceipt(object(response,"alarm"),AlarmTimes.roundUpMinute(requested),uuid(request,"alarmUuid")); }
+                try { validateAbsoluteReceipt(object(response,"alarm"),roundUpMinute(requested),uuid(request,"alarmUuid")); }
                 catch(IllegalStateException current) {
-                    // Receipts committed by the pre-minute-rounding release retain
-                    // their exact original target. Do not reinterpret or reject them.
+                    // Receipts from before minute rounding are immutable history,
+                    // not active fixed alarms and must not poison normal storage.
                     if(requested%60_000==0) throw current;
                     validateAbsoluteReceipt(object(response,"alarm"),requested,uuid(request,"alarmUuid"));
                 }
             }
         }
     }
+    private static long roundUpMinute(long at) {
+        long remainder=Math.floorMod(at,60_000L);
+        return remainder==0?at:Math.addExact(at,60_000L-remainder);
+    }
     private static void validateAbsoluteReceipt(JSONObject alarm,long targetAt,String expectedUuid) throws Exception {
         integer(alarm,"id",1); integer(alarm,"revision",1);
-        if(targetAt>AlarmTimes.MAX_TARGET_AT||!expectedUuid.equals(uuid(alarm,"uuid"))||!Boolean.TRUE.equals(alarm.opt("enabled"))
+        long maximum=java.time.Instant.parse("9999-12-31T23:59:59.999Z").toEpochMilli();
+        if(targetAt>maximum||!expectedUuid.equals(uuid(alarm,"uuid"))||!Boolean.TRUE.equals(alarm.opt("enabled"))
                 ||alarm.opt("schedulingError")!=JSONObject.NULL||integer(alarm,"targetAt",1)!=targetAt
                 ||integer(alarm,"nextTriggerAt",1)!=targetAt||integer(alarm,"snoozedUntil",0)!=0
                 ||alarm.getJSONArray("days").length()!=0)
@@ -127,7 +130,7 @@ final class AlarmV2 {
         String op=r.optString("op"); JSONObject out=new JSONObject().put("ok",true);
         if(op.equals("alarms.v2.capabilities")) { fields(r,"op"); return out.put("version",2); }
         if(op.equals("alarms.v2.wall.capabilities")) { fields(r,"op"); return out.put("version",1); }
-        // Historical receipts remain readable, but new fixed-instant creates are retired.
+        // The retired fixed-instant API has no creation or compatibility path.
         if(op.equals("alarms.v2.absolute.capabilities")||op.equals(CREATE_ABSOLUTE)) throw fail("UNKNOWN_OPERATION");
         if(op.equals("alarms.v2.list")) {
             fields(r,"op","offset","limit");
@@ -158,20 +161,15 @@ final class AlarmV2 {
                 .put("nextOffset",next<source.length()?next:JSONObject.NULL);
         }
         if(op.startsWith("alarms.v2.groups.")) return groupMutation(c,r,op);
-        boolean create=op.equals("alarms.v2.create"), absolute=op.equals(CREATE_ABSOLUTE), immediate=op.equals("alarms.v2.triggerNow"),
+        boolean create=op.equals("alarms.v2.create"), immediate=op.equals("alarms.v2.triggerNow"),
             update=op.equals("alarms.v2.update"), delete=op.equals("alarms.v2.delete");
-        if(!create&&!absolute&&!immediate&&!update&&!delete) throw fail("UNKNOWN_OPERATION");
+        if(!create&&!immediate&&!update&&!delete) throw fail("UNKNOWN_OPERATION");
         if(create) fields(r,"op","alarmUuid","operationId","issuedAt","expiresAt","alarm","origin");
-        else if(absolute) fields(r,"op","alarmUuid","operationId","issuedAt","expiresAt","targetAt","alarm","origin");
         else if(update) fields(r,"op","alarmUuid","operationId","issuedAt","expiresAt","expectedRevision","alarm","origin");
         else if(delete) fields(r,"op","alarmUuid","operationId","issuedAt","expiresAt","expectedRevision");
         else fields(r,"op","alarmUuid","operationId","issuedAt","expiresAt","alarm");
         Mutation m=new Mutation(); m.request=new JSONObject(r.toString()); m.op=op;
-        m.uuid=uuid(r,"alarmUuid"); m.operationId=uuid(r,"operationId"); m.create=create||absolute||immediate;
-        if(absolute) {
-            m.targetAt=AlarmTimes.roundUpMinute(integer(r,"targetAt",1));
-            if(m.targetAt>AlarmTimes.MAX_TARGET_AT) throw fail("INVALID_ARGUMENT");
-        }
+        m.uuid=uuid(r,"alarmUuid"); m.operationId=uuid(r,"operationId"); m.create=create||immediate;
         long admittedElapsed=android.os.SystemClock.elapsedRealtime();
         long issued=integer(r,"issuedAt",1), expires=integer(r,"expiresAt",1), now=System.currentTimeMillis();
         if(expires<=issued||expires-issued>300_000) throw fail("INVALID_ARGUMENT");
@@ -180,8 +178,8 @@ final class AlarmV2 {
         JSONObject patch=null;
         if(!delete) {
             patch=r.has("alarm")?new JSONObject(object(r,"alarm").toString()):new JSONObject();
-            if(!immediate&&!absolute&&!r.has("alarm")) throw fail("INVALID_ARGUMENT");
-            if(immediate||absolute) fields(patch,"label","sound","vibrate","vibrationPattern","snoozeEnabled","snoozeMinutes","snoozeCount","groupId");
+            if(!immediate&&!r.has("alarm")) throw fail("INVALID_ARGUMENT");
+            if(immediate) fields(patch,"label","sound","vibrate","vibrationPattern","snoozeEnabled","snoozeMinutes","snoozeCount","groupId");
             // Same strict public patch and scalar types as the existing companion edit protocol.
             if(patch.length()>0) {
                 JSONObject validation=new JSONObject(patch.toString());
@@ -201,15 +199,14 @@ final class AlarmV2 {
             return new JSONObject(priorReceipt.getJSONObject("response").toString());
         }
         if(now>=expires||issued>now+5_000||issued<=state.optLong("_binderClosedThrough",0)) throw fail("EXPIRED");
-        if(absolute&&m.targetAt<=System.currentTimeMillis()) throw targetNotFuture();
+
         compact(state,now); // Capacity is checked before any registration; eviction only persists with the mutation.
         if(issued<=state.optLong("_binderClosedThrough",0)) throw fail("EXPIRED");
         JSONObject old=null;
         if(update||delete) {
             old=select(state,new JSONObject().put("alarmUuid",m.uuid));
             if(old.getLong("_revision")!=integer(r,"expectedRevision",1)) throw fail("REVISION_CONFLICT");
-            if(update&&old.has("_targetAt")&&(patch.has("hour")||patch.has("minute")||patch.has("date")||patch.has("days")||patch.has("timeZone")))
-                throw fail("INVALID_ARGUMENT");
+
             if(m.origin!=null&&old.has("_origin")&&!AlarmIdentity.key(m.origin).equals(AlarmIdentity.key(old.getJSONObject("_origin")))) throw fail("CONFLICT");
             m.id=old.getLong("id");
             m.baseRevision=old.getLong("_revision");
@@ -230,7 +227,6 @@ final class AlarmV2 {
         pending=m;
         try {
             if(delete) AlarmStore.deleteAlarm(c,m.id);
-            else if(absolute) AlarmStore.saveAbsoluteAlarm(c,patch,m.targetAt);
             else if(immediate) {
                 java.time.ZonedDateTime date=java.time.ZonedDateTime.now();
                 patch.put("hour",date.getHour()).put("minute",date.getMinute()).put("date",date.toLocalDate().toString()).put("days",new JSONArray()).put("enabled",true);
@@ -240,7 +236,7 @@ final class AlarmV2 {
                 AlarmStore.saveAlarm(c,patch);
             }
             if(!m.committed||m.response==null) throw new IllegalStateException("Mutation did not commit");
-            if(observer!=null&&(create||absolute||update)) {
+            if(observer!=null&&(create||update)) {
                 try { observer.afterSave(c,old==null?null:AlarmStore.publicAlarm(old),m.response.getJSONObject("alarm")); }
                 catch(RuntimeException ignored) { /* Presentation cannot change the committed result. */ }
             }
@@ -328,10 +324,6 @@ final class AlarmV2 {
         else if(m.op.equals("alarms.v2.delete")) response.put("alarmUuid",m.uuid);
         else {
             JSONObject alarm=view(c,row);
-            if(m.targetAt>0) {
-                if(!alarm.isNull("schedulingError")) throw fail("PERMISSION_DENIED");
-                validateAbsoluteReceipt(alarm,m.targetAt,m.uuid);
-            }
             response.put("alarm",alarm);
         }
         JSONObject receipt=new JSONObject().put("operationId",m.operationId).put("binding",m.binding)
@@ -342,19 +334,7 @@ final class AlarmV2 {
         m.response=response;
     }
     static long pendingExpiry() { return pending!=null&&!pending.committed?pending.expiry:0; }
-    private static AbsoluteNotReady targetNotFuture() {
-        return new AbsoluteNotReady("TARGET_NOT_FUTURE","targetAt must still be in the future when scheduling commits");
-    }
-    static void checkAbsoluteTarget(long now) throws Failure {
-        if(pending!=null&&!pending.committed&&pending.targetAt>0&&pending.targetAt<=now)
-            throw targetNotFuture();
-    }
-    static void checkAbsoluteReady(Context c) throws Failure {
-        if(pending==null||pending.committed||pending.targetAt==0) return;
-        if(AlarmStore.accessProblem(c)!=null)
-            throw new AbsoluteNotReady("PERMISSION_DENIED","Alarm scheduling access changed before commit");
-        checkAbsoluteTarget(System.currentTimeMillis());
-    }
+
     static void finishingCommit() { if(pending!=null&&!pending.committed) pending.uncertain=true; }
     static boolean retainTentative() { return pending!=null&&pending.uncertain&&!pending.committed; }
     static void checkExpiry() throws Exception {

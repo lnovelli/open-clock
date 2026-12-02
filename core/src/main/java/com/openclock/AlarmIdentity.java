@@ -70,7 +70,7 @@ final class AlarmIdentity {
         Set<Long> ids=new HashSet<>(); Map<String,Boolean> uuids=new HashMap<>(); Set<String> origins=new HashSet<>();
         for(int i=0;i<rows.length();i++) {
             JSONObject row=rows.getJSONObject(i); Object id=row.opt("id"), rev=row.opt("_revision");
-            AlarmStore.validateFixedSchedule(row);
+            if(row.has("_targetAt")||row.has("targetAt")) throw new IllegalStateException("Unsupported fixed-instant alarm storage");
             if(!(id instanceof Integer||id instanceof Long)||row.getLong("id")<1||!ids.add(row.getLong("id"))
                     || !(rev instanceof Integer||rev instanceof Long)||row.getLong("_revision")<1
                     || !(row.opt("_uuid") instanceof String)||!uuid(row.getString("_uuid")))

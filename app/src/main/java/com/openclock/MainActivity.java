@@ -534,8 +534,7 @@ public class MainActivity extends Activity {
     }
     boolean containsDay(JSONArray days, int day) { if (days != null) for (int i = 0; i < days.length(); i++) if (days.optInt(i) == day) return true; return false; }
     SimpleDateFormat isoFormat() { SimpleDateFormat f = new SimpleDateFormat("yyyy-MM-dd", Locale.US); f.setLenient(false); return f; }
-    String timeString(JSONObject a) { return a.has("targetAt") ? AlarmTimes.fixedDisplay(a.optLong("targetAt"))
-            : String.format(Locale.getDefault(), "%02d:%02d", a.optInt("hour"), a.optInt("minute")); }
+    String timeString(JSONObject a) { return String.format(Locale.getDefault(), "%02d:%02d", a.optInt("hour"), a.optInt("minute")); }
     int enabledCount(JSONArray alarms) { int count = 0; for (int i = 0; i < alarms.length(); i++) if (alarms.optJSONObject(i) != null && alarms.optJSONObject(i).optBoolean("enabled")) count++; return count; }
     String groupLabel(JSONObject alarm) {
         if (!alarm.isNull("groupId")) {
@@ -545,32 +544,29 @@ public class MainActivity extends Activity {
         return "No group";
     }
     String scheduleText(JSONObject alarm) {
-        if (alarm.has("targetAt")) return "Fixed instant · " + AlarmTimes.utc(alarm.optLong("targetAt")).toLocalDate() + " UTC";
-        String zone=alarm.isNull("timeZone")?"":alarm.optString("timeZone","");
-        String zoneSuffix=zone.isEmpty()?"":" · "+zone;
         JSONArray days = alarm.optJSONArray("days");
         if (days != null && days.length() > 0) {
-            if (days.length() == 7) return "Every day"+zoneSuffix;
-            if (days.length() == 5 && !containsDay(days, 1) && !containsDay(days, 7)) return "Weekdays · Mon–Fri"+zoneSuffix;
-            if (days.length() == 2 && containsDay(days, 1) && containsDay(days, 7)) return "Weekends · Sat, Sun"+zoneSuffix;
+            if (days.length() == 7) return "Every day";
+            if (days.length() == 5 && !containsDay(days, 1) && !containsDay(days, 7)) return "Weekdays · Mon–Fri";
+            if (days.length() == 2 && containsDay(days, 1) && containsDay(days, 7)) return "Weekends · Sat, Sun";
             StringBuilder result = new StringBuilder();
             String[] names = new DateFormatSymbols().getShortWeekdays();
             for (int i = 1; i <= 7; i++) if (containsDay(days, i)) { if (result.length() > 0) result.append(", "); result.append(names[i]); }
-            return result.toString()+zoneSuffix;
+            return result.toString();
         }
         Calendar when = Calendar.getInstance();
         if (!alarm.isNull("date") && !alarm.optString("date", "").isEmpty()) {
             try { when.setTime(isoFormat().parse(alarm.optString("date"))); }
             catch (Exception e) { return "Choose a valid date"; }
             long trigger=alarm.optLong("nextTriggerAt",0);
-            return (trigger>0?"Once · ":"Date pending · ")+alarm.optString("date")+zoneSuffix;
+            return (trigger>0?"Once · ":"Date pending · ")+alarm.optString("date");
         }
         long trigger=alarm.optLong("nextTriggerAt",0);
-        if(trigger<=0) return "Once · schedule pending"+zoneSuffix;
+        if(trigger<=0) return "Once · schedule pending";
         java.time.ZonedDateTime occurrence=java.time.Instant.ofEpochMilli(trigger).atZone(AlarmTimes.zone(alarm));
         java.time.LocalDate today=java.time.ZonedDateTime.now(AlarmTimes.zone(alarm)).toLocalDate();
         String relative=occurrence.toLocalDate().equals(today)?"Today":occurrence.toLocalDate().equals(today.plusDays(1))?"Tomorrow":"Once";
-        return relative+" · "+java.time.format.DateTimeFormatter.ofPattern("EEE, d MMM",Locale.getDefault()).format(occurrence)+zoneSuffix;
+        return relative+" · "+java.time.format.DateTimeFormatter.ofPattern("EEE, d MMM",Locale.getDefault()).format(occurrence);
     }
     void hideKeyboard() { View focused = getCurrentFocus(); if (focused != null) ((InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(focused.getWindowToken(), 0); }
     void notice(String title, String message) { new AlertDialog.Builder(this).setTitle(title).setMessage(message).setPositiveButton("OK", null).show(); }
