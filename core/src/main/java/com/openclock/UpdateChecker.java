@@ -3,10 +3,14 @@ package com.openclock;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.Application;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.content.ComponentName;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.Intent;
 import android.content.Context;
+import android.content.pm.PackageInstaller;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.Signature;
@@ -27,9 +31,11 @@ import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.lang.ref.WeakReference;
 import java.net.HttpURLConnection;
 import java.net.URI;
@@ -59,6 +65,9 @@ public final class UpdateChecker {
     private static final int TIMEOUT_MS = 15000;
     private static final long DEADLINE_NS = TimeUnit.MINUTES.toNanos(3);
     private static final String APK_TYPE = "application/vnd.android.package-archive";
+    private static final String INSTALL_STATUS_ACTION = "com.openclock.action.INSTALL_STATUS";
+    private static final String INSTALL_STATUS_RECEIVER = "com.openclock.UpdateInstallReceiver";
+    private static final String EXTRA_EXPECTED_VERSION = "com.openclock.extra.EXPECTED_VERSION";
 
     private UpdateChecker() {}
 
@@ -173,7 +182,10 @@ public final class UpdateChecker {
             if (dialog == null) return;
             dialog.setTitle("Update available");
             dialog.setMessage("Installed: " + installed + "\nAvailable " + role + ": " + release.version
-                    + "\nDownload and verify the APK before opening the system installer?");
+                    + "\nDownload and verify the APK before opening the system installer?"
+                    + ("phone".equals(role) && Build.VERSION.SDK_INT >= 34
+                        ? "\n\nFull-screen alarm access is captured when the update is prepared. "
+                          + "Do not change it until installation finishes." : ""));
             dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setText("Cancel");
             // Replace the listener so Install does not dismiss the running dialog.
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setVisibility(View.VISIBLE);
@@ -222,15 +234,25 @@ public final class UpdateChecker {
                     post(() -> dialog.setMessage("Download complete.\nVerifying APK…"));
                     verifyApk(current.getPackageManager(), current.getPackageName(), file, release.version);
                     if (cancelled || live() == null) return;
-                    File verified = file;
-                    main.post(() -> {
-                        if (cancelled || live() == null || dialog == null || !dialog.isShowing()) {
-                            verified.delete();
-                            return;
+                    if ("phone".equals(role) && Build.VERSION.SDK_INT >= 34) {
+                        if (!current.getPackageManager().canRequestPackageInstalls()) {
+                            throw new IOException("Install permission is no longer available. "
+                                    + "Check again after enabling it.");
                         }
-                        launchInstaller(verified);
-                    });
-                    file = null; // installer needs this cache file after the dialog closes
+                        installPhoneWithPermissionState(current.getApplicationContext(),
+                                file, release.version);
+                        post(() -> dialog.dismiss());
+                    } else {
+                        File verified = file;
+                        main.post(() -> {
+                            if (cancelled || live() == null || dialog == null || !dialog.isShowing()) {
+                                verified.delete();
+                                return;
+                            }
+                            launchInstaller(verified);
+                        });
+                        file = null; // The main-thread installer path owns the verified file.
+                    }
                 } catch (Exception e) {
                     post(() -> {
                         keepDownloadScreenOn(false);
@@ -259,9 +281,92 @@ public final class UpdateChecker {
                 dialog.dismiss();
             } catch (Exception e) {
                 file.delete();
-                message("Installer unavailable", "Could not open the system installer. "
+                message("Installer unavailable", "Could not start the system installer. "
                         + "The update was not installed; install it manually if supported.");
             }
+        }
+        /**
+         * API 34's AOSP installer otherwise denies USE_FULL_SCREEN_INTENT for sideloads.
+         * Re-stage if the user's setting changes while the APK is being copied so the state
+         * passed to commit reflects the latest setting, not a download-time snapshot.
+         */
+        void installPhoneWithPermissionState(Context context, File file, long expectedVersion)
+                throws IOException {
+            PackageInstaller installer = context.getPackageManager().getPackageInstaller();
+            boolean abandoned = false;
+            IOException lastFailure = null;
+            for (int attempt = 0; attempt < 3; attempt++) {
+                boolean canUseFullScreenIntent = canUseFullScreenIntent(context);
+                PackageInstaller.SessionParams params = new PackageInstaller.SessionParams(
+                        PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+                params.setAppPackageName(context.getPackageName());
+                params.setSize(file.length());
+                params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_REQUIRED);
+                params.setPermissionState(android.Manifest.permission.USE_FULL_SCREEN_INTENT,
+                        canUseFullScreenIntent
+                                ? PackageInstaller.SessionParams.PERMISSION_STATE_GRANTED
+                                : PackageInstaller.SessionParams.PERMISSION_STATE_DENIED);
+
+                int sessionId = installer.createSession(params);
+                PackageInstaller.Session session = null;
+                boolean committed = false;
+                try {
+                    session = installer.openSession(sessionId);
+                    try (InputStream in = new FileInputStream(file);
+                         OutputStream out = session.openWrite("base.apk", 0, file.length())) {
+                        byte[] buffer = new byte[16384];
+                        int n;
+                        while ((n = in.read(buffer)) != -1) {
+                            if (cancelled) throw new IOException("Request cancelled.");
+                            out.write(buffer, 0, n);
+                        }
+                        session.fsync(out);
+                    }
+
+                    Intent callback = new Intent(INSTALL_STATUS_ACTION)
+                            .setComponent(new ComponentName(context.getPackageName(), INSTALL_STATUS_RECEIVER))
+                            .setPackage(context.getPackageName())
+                            .putExtra(EXTRA_EXPECTED_VERSION, expectedVersion);
+                    // PackageInstaller fills status extras into the callback. API 35 rejects an
+                    // immutable status PendingIntent. The component and package are exact and the
+                    // manifest component is non-exported; no unsafe-implicit override is needed.
+                    PendingIntent status = PendingIntent.getBroadcast(context, sessionId, callback,
+                            PendingIntent.FLAG_MUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+                    // Session permission state cannot be changed after creation. If the user
+                    // changed it while staging, abandon and rebuild rather than committing the
+                    // stale preference. This check is intentionally adjacent to commit().
+                    if (canUseFullScreenIntent != canUseFullScreenIntent(context)) {
+                        installer.abandonSession(sessionId);
+                        abandoned = true;
+                        session.close();
+                        session = null;
+                        continue;
+                    }
+                    if (cancelled) throw new IOException("Request cancelled.");
+                    session.commit(status.getIntentSender());
+                    committed = true;
+                    return;
+                } catch (IOException | RuntimeException e) {
+                    lastFailure = e instanceof IOException
+                            ? (IOException) e : new IOException("Could not stage the update.", e);
+                    if (!committed) {
+                        try { installer.abandonSession(sessionId); } catch (RuntimeException ignored) { }
+                    }
+                } finally {
+                    if (session != null) session.close();
+                }
+                break;
+            }
+            if (abandoned && lastFailure == null) {
+                throw new IOException("Install permission changed while preparing the update. Try again.");
+            }
+            throw lastFailure != null ? lastFailure : new IOException("Could not prepare the update.");
+        }
+
+        boolean canUseFullScreenIntent(Context context) throws IOException {
+            NotificationManager manager = context.getSystemService(NotificationManager.class);
+            if (manager == null) throw new IOException("Cannot check full-screen alarm access; update not started.");
+            return manager.canUseFullScreenIntent();
         }
 
         // Scope this to the visible watch dialog, not the whole activity or a wake lock.
