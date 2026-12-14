@@ -28,6 +28,13 @@ final class AlarmTimes {
         try { return parseDate(value).format(DateTimeFormatter.ofPattern("EEEE, d MMMM uuuu", Locale.getDefault())); }
         catch (RuntimeException invalid) { return "Choose a valid date"; }
     }
+    static String displayAlarmDate(JSONObject alarm) {
+        String value=alarm.optString("date", "");
+        try {
+            if(parseDate(value).equals(LocalDate.now(zone(alarm)))) return "Today";
+        } catch (RuntimeException invalid) { return "Choose a valid date"; }
+        return displayDate(value);
+    }
     static long next(int hour, int minute, String date, Set<Integer> days, long now, ZoneId zone) {
         LocalDate start = date == null ? Instant.ofEpochMilli(now).atZone(zone).toLocalDate() : parseDate(date);
         for (int i = 0; i < (date == null ? 370 : 1); i++) {

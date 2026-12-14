@@ -119,6 +119,12 @@ final class AlarmSession {
         JSONObject active=a.optJSONObject("_active");
         return active!=null&&!a.optBoolean("_phoneSnoozeCountUnknown")&&a.optBoolean("snoozeEnabled")&&(a.optInt("snoozeCount")==0||active.optInt("snoozeUsed")<a.optInt("snoozeCount"));
     }
+    // Imported phone fallbacks retain occurrence tombstones until phone reconciliation.
+    static boolean removeAfterDismissal(JSONObject a) {
+        return !a.optBoolean("_phoneFallback") && !a.isNull("date")
+            && !a.optString("date", "").isEmpty() && a.optJSONArray("days") != null
+            && a.optJSONArray("days").length() == 0;
+    }
     static void finish(Context c,long id,String token,boolean snooze) throws Exception {
         synchronized(AlarmStore.class) {
             AlarmSession.finish(c,id,token,snooze,null);
@@ -194,6 +200,10 @@ final class AlarmSession {
             } catch(Exception failure) { AlarmSchedule.cancel(c,a); throw failure; }
         } else if(a.getJSONArray("days").length()==0||a.optBoolean("_phoneRetired")) a.put("enabled",false);
         a.remove("_active");
+        if(explicit&&removeAfterDismissal(a)) {
+            JSONArray rows=s.getJSONArray("alarms");
+            rows.remove(AlarmStoreRepository.index(rows,id));
+        }
         long expires=0, deadline=0;
         try {
             if(receipt!=null) {

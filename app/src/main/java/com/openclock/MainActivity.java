@@ -555,10 +555,10 @@ public class MainActivity extends Activity {
             return result.toString();
         }
         if (!alarm.isNull("date") && !alarm.optString("date", "").isEmpty()) {
-            return AlarmTimes.displayDate(alarm.optString("date"));
+            return AlarmTimes.displayAlarmDate(alarm);
         }
         long trigger=alarm.optLong("nextTriggerAt",0);
-        if(trigger<=0) return "Once · schedule pending";
+        if(trigger<=0) return "Once";
         java.time.ZonedDateTime occurrence=java.time.Instant.ofEpochMilli(trigger).atZone(AlarmTimes.zone(alarm));
         java.time.LocalDate today=java.time.ZonedDateTime.now(AlarmTimes.zone(alarm)).toLocalDate();
         String relative=occurrence.toLocalDate().equals(today)?"Today":occurrence.toLocalDate().equals(today.plusDays(1))?"Tomorrow":"Once";

@@ -347,7 +347,7 @@ final class WatchAlarmListController {
         }
     }
     String schedule(JSONObject a) {
-        if (a.has("date") && !a.isNull("date")) return AlarmTimes.displayDate(a.optString("date", ""));
+        if (a.has("date") && !a.isNull("date")) return AlarmTimes.displayAlarmDate(a);
         JSONArray days = a.optJSONArray("days");
         if (days == null || days.length() == 0) return "Once";
         if (days.length() == 7) return "Every day";

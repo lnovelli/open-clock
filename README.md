@@ -16,7 +16,7 @@ An alarm-focused Java Android app with a local alarm list, dated one-shots, week
 
 In both alarm lists, icons beside the time show which saved sound and vibration settings are on; neither icon appears when both are off. They do not guarantee that an alert will be audible or felt. Changing an hour or minute in the time picker requests a small haptic tick, subject to device and system haptic settings. Confirmation messages use a relative duration for triggers within 24 hours, or the time and date for later triggers. Phone confirmations also show sound, vibration and any selected named time zone; watch confirmations show timing only.
 
-Alarm lists show a name above the time when present, the date or repeat information below it, and any selected named time zone on a separate globe-marked line. Explicit dates include the weekday, day, month and year. On the watch ringing screen, an unnamed alarm is called **Phone Alarm** or **Watch Alarm**; named alarms show their name.
+Alarm lists show a name above the time when present, the date or repeat information below it, and any selected named time zone on a separate globe-marked line. An explicit date shows **Today** when it is today in the alarm's time zone; otherwise it includes the weekday, day, month and year. Explicitly dated alarms are removed after they are dismissed, including after snoozing; automatic expiry instead leaves them disabled. Date-less one-shots remain in the list. On the watch ringing screen, an unnamed alarm is called **Phone Alarm** or **Watch Alarm**; named alarms show their name.
 
 External clients create editable wall-clock alarms; with the default device time zone, they follow travel. Relative targets are rounded up to the next minute before being converted to phone-local time. Fixed-instant alarms are no longer supported. If an old fixed-instant alarm remains in either device's store, that store is rejected rather than silently converting it; remove or resolve such alarms before upgrading, using a version that supports them. Historical operation receipts remain readable.
 
@@ -159,7 +159,7 @@ Only the v2 operations below are supported. Legacy Binder `alarms.*` and `groups
 
 An alarm belongs to at most one group. Use `alarms.v2.update` with `alarm.groupId` set to the returned group ID to add or move it, or JSON `null` to ungroup it. Deleting a group ungroups its alarms rather than deleting them, and advances their alarm revisions. Group names need not be unique. Group and alarm creation are separate transactions.
 
-`alarms.v2.triggerNow` creates a new dated one-shot due immediately through the normal Android path, not an existing alarm. Its optional patch allows only `label`, `sound`, `vibrate`, `vibrationPattern`, `snoozeEnabled`, `snoozeMinutes`, `snoozeCount`, and `groupId`. The returned time fields are display fields; Android registration has a minimum one-second delay. It remains in the list and becomes disabled after dismissal or expiry. A successful response is not proof that it rang or was heard.
+`alarms.v2.triggerNow` creates a new dated one-shot due immediately through the normal Android path, not an existing alarm. Its optional patch allows only `label`, `sound`, `vibrate`, `vibrationPattern`, `snoozeEnabled`, `snoozeMinutes`, `snoozeCount`, and `groupId`. The returned time fields are display fields; Android registration has a minimum one-second delay. It is removed after dismissal, or remains disabled after automatic expiry. A successful response is not proof that it rang or was heard.
 
 ### UUID API (v2)
 

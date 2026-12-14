@@ -112,7 +112,7 @@ final class AlarmCompanionJournals {
                     break;
                 }
             }
-            for(int i=0;i<rows.length();i++) {
+            for(int i=rows.length()-1;i>=0;i--) {
                 JSONObject a=rows.getJSONObject(i), active=a.optJSONObject("_active");
                 if(active==null||!AlarmSession.validSession(c,active,now)) continue;
                 if(captured!=null&&!captured.contains(a.optLong("id")+":"+active.optString("token"))) continue;
@@ -124,6 +124,7 @@ final class AlarmCompanionJournals {
                 }
                 a.remove("_active");
                 if(a.getJSONArray("days").length()==0||a.optBoolean("_phoneRetired")) a.put("enabled",false);
+                if(AlarmSession.removeAfterDismissal(a)) rows.remove(i);
             }
             AlarmStoreRepository.commit(c,s);
             return queued;
@@ -376,7 +377,7 @@ final class AlarmCompanionJournals {
             // old, formerly expired request valid again against a later alarm.
             if(receipts.length()>=4096) return false;
             JSONArray alarms=s.getJSONArray("alarms"); ArrayList<Long> removed=new ArrayList<>();
-            for(int i=0;i<alarms.length();i++) {
+            for(int i=alarms.length()-1;i>=0;i--) {
                 JSONObject a=alarms.getJSONObject(i), session=a.optJSONObject("_active");
                 if(session==null||!AlarmSession.validSession(c,session,now)) continue;
                 removed.add(a.getLong("id"));
@@ -385,6 +386,7 @@ final class AlarmCompanionJournals {
                 if(AlarmStoreRepository.occurrenceId(occurrence)) a.put("_lastDismissedOccurrenceId",occurrence);
                 a.remove("_active");
                 if(a.getJSONArray("days").length()==0||a.optBoolean("_phoneRetired")) a.put("enabled",false);
+                if(AlarmSession.removeAfterDismissal(a)) alarms.remove(i);
             }
             receipts.put(new JSONObject().put("node",node).put("requestId",req).put("createdAt",created).put("expiresAt",expires));
             s.put("_wearRevision",Math.addExact(s.optLong("_wearRevision",0),1));
